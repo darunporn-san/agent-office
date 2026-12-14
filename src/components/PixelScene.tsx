@@ -22,7 +22,7 @@ const SKIN: Record<string, string> = {
   Tester: "#d99a6c",
 };
 
-function R({ x, y, w, h, f, className }: { x: number; y: number; w: number; h: number; f: string; className?: string }) {
+export function R({ x, y, w, h, f, className }: { x: number; y: number; w: number; h: number; f: string; className?: string }) {
   return <rect x={x} y={y} width={w} height={h} fill={f} className={className} />;
 }
 

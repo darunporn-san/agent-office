@@ -1,5 +1,5 @@
-import { AgentOffice } from "@/components/AgentOffice";
+import { ProjectsPage } from "@/components/ProjectsPage";
 
 export default function Home() {
-  return <AgentOffice />;
+  return <ProjectsPage />;
 }

@@ -1,0 +1,46 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useState } from "react";
+import type { ProjectInfo } from "@/data/projects";
+import { AgentOffice } from "./AgentOffice";
+import { TopBar } from "./TopBar";
+
+type Load = { state: "loading" } | { state: "ready"; project: ProjectInfo } | { state: "missing" } | { state: "error"; message: string };
+
+export function ProjectWorkspace({ id }: { id: string }) {
+  const [result, setResult] = useState<Load>({ state: "loading" });
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const response = await fetch(`/api/projects/${encodeURIComponent(id)}`, { cache: "no-store" });
+        if (cancelled) return;
+        if (response.status === 404) return setResult({ state: "missing" });
+        if (!response.ok) throw new Error(`Could not load project (HTTP ${response.status})`);
+        const data = (await response.json()) as { project: ProjectInfo };
+        if (!cancelled) setResult({ state: "ready", project: data.project });
+      } catch (err) {
+        if (!cancelled) setResult({ state: "error", message: err instanceof Error ? err.message : String(err) });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [id]);
+
+  if (result.state === "ready") return <AgentOffice project={result.project} />;
+
+  return (
+    <div className="desktop">
+      <TopBar active="projects" />
+      <div className="pj-empty not-found">
+        {result.state === "loading" && <p>Loading...</p>}
+        {result.state === "missing" && <p>Project “{id}” was not found.</p>}
+        {result.state === "error" && <p>{result.message}</p>}
+        {result.state !== "loading" && <Link href="/" className="pj-btn">← Back to Projects</Link>}
+      </div>
+    </div>
+  );
+}

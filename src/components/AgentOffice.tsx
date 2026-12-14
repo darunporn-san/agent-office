@@ -8,9 +8,12 @@ import {
 } from "@/data/mock";
 import { modelForRole } from "@/config/agents";
 import { applyRun, liveWorkflow, runActivities, type RunSnapshot } from "@/data/run";
-import { project, requirements, tasks } from "@/data/dashboard-mock";
+import Link from "next/link";
+import { requirements, tasks } from "@/data/dashboard-mock";
+import type { ProjectInfo } from "@/data/projects";
 import type { Activity, Agent, TeamMember } from "@/data/types";
 import { PixelCorner, PixelDesk, PixelFace } from "./PixelScene";
+import { TopBar } from "./TopBar";
 import {
   AgentChatPanel,
   ArtifactsPanel,
@@ -26,15 +29,6 @@ import {
 } from "./Panels";
 
 const ROLES = ["BA", "SA", "UX/UI", "Backend", "Frontend", "DevOps", "Reviewer", "Tester"];
-
-const NAV = [
-  { icon: "⌂", label: "Dashboard" },
-  { icon: "▢", label: "Projects" },
-  { icon: "♙", label: "Agents" },
-  { icon: "❖", label: "Artifacts" },
-  { icon: "▥", label: "Reports" },
-  { icon: "⚙", label: "Settings" },
-];
 
 const PRESETS = ["Frontend Only – Existing API", "Full Stack", "Backend Only", "Review & Test Only"];
 
@@ -72,7 +66,7 @@ function toAgent(member: TeamMember): Agent {
   };
 }
 
-export function AgentOffice() {
+export function AgentOffice({ project }: { project: ProjectInfo }) {
   const [team, setTeam] = useState<TeamMember[]>([]);
   const [teamError, setTeamError] = useState<string | null>(null);
   const [agents, setAgents] = useState<Agent[]>(mockAgents);
@@ -80,7 +74,6 @@ export function AgentOffice() {
   const [running, setRunning] = useState(false);
   const [armed, setArmed] = useState(false);
   const [approved, setApproved] = useState(false);
-  const [clock, setClock] = useState("--:--:--");
   const [run, setRun] = useState<RunSnapshot | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
   const [deciding, setDeciding] = useState(false);
@@ -150,12 +143,6 @@ export function AgentOffice() {
   useEffect(() => {
     followedId.current = runId;
   }, [runId]);
-
-  useEffect(() => {
-    setClock(nowClock());
-    const timer = window.setInterval(() => setClock(nowClock()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
 
   // mock feed: เริ่มเมื่อกด Resume All เท่านั้น และไม่ทำงานขณะตามรอบจริง
   useEffect(() => {
@@ -409,22 +396,10 @@ export function AgentOffice() {
 
   return (
     <div className="desktop">
-      <header className="topbar">
-        <span className="logo" aria-hidden="true">▦</span>
-        <strong className="brand">MY AGENT OFFICE</strong>
-        <span className="version">v0.2.0</span>
-        <nav className="nav">
-          {NAV.map((item, index) => (
-            <span key={item.label} className={index === 0 ? "active" : undefined}>
-              <i>{item.icon}</i> {item.label}
-            </span>
-          ))}
-        </nav>
-        <span className="project-select">▣ Project: {project.name} ⌄</span>
+      <TopBar active="dashboard" showDashboard>
+        <Link href="/" className="project-select" title="กลับไปหน้ารวมโปรเจกต์">▣ Project: {project.name} ⌄</Link>
         <button type="button" className="new-agent" onClick={addAgent}>+ New Agent</button>
-        <span className="clock">{clock}</span>
-        <span className="menu-status">● System Ready</span>
-      </header>
+      </TopBar>
 
       <div className="dashboard">
         <aside className="col-left">
