@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AgentHandoff",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "projectId",
+    "requirementId",
+    "requirementVersion",
+    "runId",
+    "taskId",
+    "agent",
+    "status",
+    "summary",
+    "artifacts",
+    "changedFiles",
+    "acceptanceCriteria",
+    "blockers",
+    "openQuestions",
+    "nextActions"
+  ],
+  "properties": {
+    "projectId": { "type": "string", "minLength": 1 },
+    "requirementId": { "type": "string", "minLength": 1 },
+    "requirementVersion": { "type": "string", "minLength": 1 },
+    "runId": { "type": "string", "minLength": 1 },
+    "taskId": { "type": "string", "minLength": 1 },
+    "agent": {
+      "type": "string",
+      "enum": ["ba", "sa", "ux-ui", "backend", "frontend", "reviewer", "tester", "devops"]
+    },
+    "status": {
+      "type": "string",
+      "enum": ["completed", "failed", "blocked", "needs_clarification", "changes_required", "skipped", "cancelled"]
+    },
+    "summary": { "type": "string", "minLength": 1 },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "path", "mediaType"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "path": { "type": "string", "minLength": 1 },
+          "mediaType": { "type": "string", "minLength": 1 },
+          "content": { "type": "string" }
+        }
+      }
+    },
+    "changedFiles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "changeType"],
+        "properties": {
+          "path": { "type": "string", "minLength": 1 },
+          "changeType": { "type": "string", "enum": ["added", "modified", "deleted", "renamed"] }
+        }
+      }
+    },
+    "acceptanceCriteria": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "description", "status"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "description": { "type": "string", "minLength": 1 },
+          "status": { "type": "string", "enum": ["pass", "fail", "blocked", "not_run", "partial"] }
+        }
+      }
+    },
+    "blockers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "message"],
+        "properties": {
+          "code": { "type": "string", "minLength": 1 },
+          "message": { "type": "string", "minLength": 1 },
+          "requiredInput": { "type": "string" }
+        }
+      }
+    },
+    "openQuestions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "question", "blocking"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "question": { "type": "string", "minLength": 1 },
+          "blocking": { "type": "boolean" }
+        }
+      }
+    },
+    "nextActions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["task", "reason"],
+        "properties": {
+          "task": { "type": "string", "minLength": 1 },
+          "agent": { "type": "string" },
+          "reason": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}

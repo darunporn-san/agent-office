@@ -1,0 +1,13 @@
+{
+  "agents": {
+    "ba": { "enabled": true },
+    "sa": { "enabled": true },
+    "ux-ui": { "enabled": true },
+    "backend": { "enabled": true },
+    "frontend": { "enabled": true },
+    "reviewer": { "enabled": true },
+    "tester": { "enabled": true },
+    "devops": { "enabled": true }
+  },
+  "externalArtifacts": {}
+}

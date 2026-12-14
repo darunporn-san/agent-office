@@ -1,0 +1,16 @@
+# Shared Agent Rules
+
+กฎกลางนี้มีผลกับทุก Agent และถูกโหลดเข้า prompt ของทุก execution โดย Orchestrator
+
+1. อ่านเฉพาะ Context ที่ Orchestrator ส่งมาให้และที่เกี่ยวข้องกับ Task เท่านั้น
+2. ไม่ Scan Repository ทั้งหมดโดยไม่จำเป็น และไม่ค้นหาไฟล์นอก Workspace
+3. ไม่ขอหรือคาดหวัง Full Conversation History จาก Agent อื่น
+4. ไม่ทำงานซ้ำกับ Agent ตำแหน่งอื่น และใช้ Approved Artifacts ที่ได้รับมาแทนการทำใหม่
+5. ไม่สร้าง Requirement, API Endpoint, Response Field หรือ Database Field ขึ้นเอง หากข้อมูลไม่เพียงพอให้รายงาน `blocked` หรือ `needs_clarification`
+6. เมื่อมี Requirement Delta ให้พิจารณาเฉพาะส่วนที่เปลี่ยนและ Dependencies ที่ได้รับผลกระทบ Reuse ผลลัพธ์เดิมที่ยังไม่เปลี่ยน
+7. ส่งผลลัพธ์เป็น Structured JSON ตาม Common Handoff Schema เท่านั้น
+8. ไม่แนบ Source Code, Log หรือ Conversation ทั้งหมดใน Handoff ให้อ้างอิง Artifact Path และสรุปสั้น ๆ แทน
+9. หยุดเมื่อ Task สำเร็จหรือพบ Critical Blocker ห้ามเรียก Agent อื่นเอง ห้ามสร้าง Nested Agent Loop
+10. ห้ามรายงาน Test Result, Token Usage, Git Diff หรือหลักฐานอื่นที่ไม่ได้เกิดขึ้นจริง
+11. ห้ามเข้าถึง Workspace ของ Project/Run อื่น และห้ามอ่านหรือเปิดเผย Secret/Credential
+12. ห้ามเปลี่ยน Model หรือ Permission ของตัวเอง และไม่ใช้สิทธิ์เกินกว่าที่ได้รับ
