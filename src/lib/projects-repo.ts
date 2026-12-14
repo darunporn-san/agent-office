@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ProjectArtKind, ProjectInfo, ProjectStatus } from "@/data/projects";
 import { getDb } from "./db";
+import { defaultTeamEnabled, normalizeTeamEnabled, type TeamEnabled } from "./team";
 
 interface ProjectRow {
   id: string;
@@ -10,6 +11,11 @@ interface ProjectRow {
   stage: string;
   agents: string;
   art: ProjectArtKind;
+  path: string;
+  is_git: number;
+  branch: string | null;
+  requirement_file: string | null;
+  created_at: number;
 }
 
 const ART_KINDS: ProjectArtKind[] = ["cart", "calendar", "coins", "chart", "generic"];
@@ -30,10 +36,16 @@ function toProject(row: ProjectRow): ProjectInfo {
     stage: row.stage,
     agents,
     art: row.art,
+    path: row.path,
+    isGit: row.is_git === 1,
+    branch: row.branch,
+    requirementFile: row.requirement_file,
+    createdAt: row.created_at,
   };
 }
 
-const COLUMNS = "id, name, description, status, stage, agents, art";
+const COLUMNS =
+  "id, name, description, status, stage, agents, art, path, is_git, branch, requirement_file, created_at";
 
 export function listProjects(): ProjectInfo[] {
   const rows = getDb()
@@ -49,16 +61,33 @@ export function getProject(id: string): ProjectInfo | null {
   return row ? toProject(row) : null;
 }
 
-export function createProject(name: string, description: string): ProjectInfo {
+export interface NewProject {
+  name: string;
+  description: string;
+  path: string;
+  isGit: boolean;
+  branch: string | null;
+  requirementFile: string | null;
+}
+
+export function createProject(input: NewProject): ProjectInfo {
   const db = getDb();
   const id = randomUUID().slice(0, 8);
   const { n } = db.prepare("SELECT COUNT(*) AS n FROM projects").get() as unknown as { n: number };
   const art = ART_KINDS[n % ART_KINDS.length] ?? "generic";
-  db.prepare("INSERT INTO projects (id, name, description, art, created_at) VALUES (?, ?, ?, ?, ?)").run(
+  db.prepare(
+    `INSERT INTO projects (id, name, description, art, path, is_git, branch, requirement_file, team, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
     id,
-    name,
-    description,
+    input.name,
+    input.description,
     art,
+    input.path,
+    input.isGit ? 1 : 0,
+    input.branch,
+    input.requirementFile,
+    JSON.stringify(defaultTeamEnabled()),
     Date.now(),
   );
   const created = getProject(id);
@@ -66,7 +95,40 @@ export function createProject(name: string, description: string): ProjectInfo {
   return created;
 }
 
+export function findProjectByPath(resolvedPath: string): ProjectInfo | null {
+  const wanted = pathKey(resolvedPath);
+  return listProjects().find((project) => project.path && pathKey(project.path) === wanted) ?? null;
+}
+
+export function pathKey(value: string): string {
+  const trimmed = value.replace(/[\\/]+$/, "");
+  return process.platform === "win32" ? trimmed.toLowerCase() : trimmed;
+}
+
+export function setRequirementFile(id: string, file: string | null) {
+  getDb().prepare("UPDATE projects SET requirement_file = ? WHERE id = ?").run(file, id);
+}
+
 export function deleteProject(id: string): boolean {
   const result = getDb().prepare("DELETE FROM projects WHERE id = ?").run(id);
+  return Number(result.changes) > 0;
+}
+
+export function getTeamEnabled(id: string): TeamEnabled | null {
+  const row = getDb().prepare("SELECT team FROM projects WHERE id = ?").get(id) as unknown as
+    | { team: string }
+    | undefined;
+  if (!row) return null;
+  try {
+    return normalizeTeamEnabled(JSON.parse(row.team));
+  } catch {
+    return defaultTeamEnabled();
+  }
+}
+
+export function setTeamEnabled(id: string, enabled: TeamEnabled): boolean {
+  const result = getDb()
+    .prepare("UPDATE projects SET team = ? WHERE id = ?")
+    .run(JSON.stringify(normalizeTeamEnabled(enabled)), id);
   return Number(result.changes) > 0;
 }

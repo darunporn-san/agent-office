@@ -10,6 +10,14 @@ type Load = { state: "loading" } | { state: "ready"; project: ProjectInfo } | { 
 
 export function ProjectWorkspace({ id }: { id: string }) {
   const [result, setResult] = useState<Load>({ state: "loading" });
+  const [setupTeam, setSetupTeam] = useState(false);
+
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("setup") === "team") {
+      setSetupTeam(true);
+      window.history.replaceState(null, "", window.location.pathname);
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -30,7 +38,7 @@ export function ProjectWorkspace({ id }: { id: string }) {
     };
   }, [id]);
 
-  if (result.state === "ready") return <AgentOffice project={result.project} />;
+  if (result.state === "ready") return <AgentOffice project={result.project} openTeamConfig={setupTeam} />;
 
   return (
     <div className="desktop">

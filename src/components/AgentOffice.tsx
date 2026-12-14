@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   activities as initialActivities,
   agents as mockAgents,
@@ -10,9 +10,10 @@ import { modelForRole } from "@/config/agents";
 import { applyRun, liveWorkflow, runActivities, type RunSnapshot } from "@/data/run";
 import Link from "next/link";
 import { requirements, tasks } from "@/data/dashboard-mock";
-import type { ProjectInfo } from "@/data/projects";
+import type { ProjectInfo, RequirementInfo } from "@/data/projects";
 import type { Activity, Agent, TeamMember } from "@/data/types";
 import { PixelCorner, PixelDesk, PixelFace } from "./PixelScene";
+import { TeamConfigModal } from "./TeamConfigModal";
 import { TopBar } from "./TopBar";
 import {
   AgentChatPanel,
@@ -66,7 +67,7 @@ function toAgent(member: TeamMember): Agent {
   };
 }
 
-export function AgentOffice({ project }: { project: ProjectInfo }) {
+export function AgentOffice({ project, openTeamConfig = false }: { project: ProjectInfo; openTeamConfig?: boolean }) {
   const [team, setTeam] = useState<TeamMember[]>([]);
   const [teamError, setTeamError] = useState<string | null>(null);
   const [agents, setAgents] = useState<Agent[]>(mockAgents);
@@ -78,6 +79,8 @@ export function AgentOffice({ project }: { project: ProjectInfo }) {
   const [runError, setRunError] = useState<string | null>(null);
   const [deciding, setDeciding] = useState(false);
   const [preset, setPreset] = useState(PRESETS[0] ?? "");
+  const [teamModal, setTeamModal] = useState(openTeamConfig);
+  const [requirement, setRequirement] = useState<RequirementInfo | null>(null);
   const nextActivityId = useRef(initialActivities.length + 1);
   const tick = useRef(0);
   const spareIndex = useRef(0);
@@ -93,18 +96,23 @@ export function AgentOffice({ project }: { project: ProjectInfo }) {
   const awaiting = runActive && !!runState?.awaitingApproval;
 
   // โหลด team config จาก server (เฉพาะ enabled agents) — ใช้เป็น basis ของ Team Status
+  const applyTeam = useCallback((members: TeamMember[]) => {
+    setTeam(members);
+    setAgents((current) => [
+      ...members.map(toAgent),
+      ...current.filter((agent) => !ROLES.includes(agent.role)),
+    ]);
+    setTeamError(null);
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     const loadTeam = async () => {
       try {
-        const response = await fetch("/api/team", { cache: "no-store" });
-        if (!response.ok) throw new Error(`โหลดทีมไม่ได้ (HTTP ${response.status})`);
+        const response = await fetch(`/api/projects/${project.id}/team`, { cache: "no-store" });
+        if (!response.ok) throw new Error(`Could not load team (HTTP ${response.status})`);
         const data = (await response.json()) as { members: TeamMember[] };
-        if (!cancelled) {
-          setTeam(data.members);
-          setAgents(data.members.map(toAgent));
-          setTeamError(null);
-        }
+        if (!cancelled) applyTeam(data.members);
       } catch (error) {
         if (!cancelled) setTeamError(error instanceof Error ? error.message : String(error));
       }
@@ -113,7 +121,20 @@ export function AgentOffice({ project }: { project: ProjectInfo }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [project.id, applyTeam]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`/api/projects/${project.id}/requirement`, { cache: "no-store" })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data: { requirement?: RequirementInfo } | null) => {
+        if (!cancelled && data?.requirement) setRequirement(data.requirement);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [project.id]);
 
   const liveAgents = useMemo(
     () => (runState ? agents.map((agent) => applyRun(agent, runState)) : agents),
@@ -392,7 +413,7 @@ export function AgentOffice({ project }: { project: ProjectInfo }) {
   const taskTotal = tasks.todo.length + tasks.inProgress.length + tasks.done.length + tasks.doneMore;
   const roster = ROLES.map((role) => ({ role, agent: liveAgents.find((item) => item.role === role) }));
   const extras = liveAgents.filter((item) => !ROLES.includes(item.role));
-  const activeCount = liveAgents.filter((item) => !isSkipped(item)).length;
+  const enabledCount = liveAgents.filter((item) => ROLES.includes(item.role)).length;
 
   return (
     <div className="desktop">
@@ -492,8 +513,8 @@ export function AgentOffice({ project }: { project: ProjectInfo }) {
                 <option key={item}>{item}</option>
               ))}
             </select>
-            <span className="chip green solid">{activeCount} / {liveAgents.length || 8} Agents</span>
-            <button type="button" className="mini-btn cyan">♙ Configure Team</button>
+            <span className="chip green solid">{enabledCount} / {ROLES.length} Agents</span>
+            <button type="button" className="mini-btn cyan" onClick={() => setTeamModal(true)}>♙ Configure Team</button>
             <button type="button" className="mini-btn">⑂ Workflow</button>
           </section>
 
@@ -661,8 +682,8 @@ export function AgentOffice({ project }: { project: ProjectInfo }) {
               {runError && <pre className="run-error">{runError}</pre>}
             </div>
           </Panel>
-          <ProjectOverviewPanel />
-          <RequirementIntakePanel />
+          <ProjectOverviewPanel project={project} requirement={requirement} />
+          <RequirementIntakePanel projectId={project.id} requirement={requirement} onSaved={setRequirement} />
         </aside>
 
         <aside className="col-features">
@@ -673,6 +694,10 @@ export function AgentOffice({ project }: { project: ProjectInfo }) {
           <GitPanel />
         </aside>
       </div>
+
+      {teamModal && (
+        <TeamConfigModal projectId={project.id} onClose={() => setTeamModal(false)} onSaved={applyTeam} />
+      )}
     </div>
   );
 }

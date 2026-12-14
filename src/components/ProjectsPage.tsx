@@ -1,8 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { DESCRIPTION_MAX, NAME_MAX, statusMeta, type ProjectInfo, type ProjectStatus } from "@/data/projects";
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { statusMeta, type ProjectInfo, type ProjectStatus } from "@/data/projects";
+import { NewProjectWizard } from "./NewProjectWizard";
 import { ProjectArt, ProjectHero } from "./ProjectArt";
 import { TopBar } from "./TopBar";
 
@@ -37,9 +39,7 @@ export function ProjectsPage() {
   const [filter, setFilter] = useState<Filter>("all");
   const [view, setView] = useState<View>("grid");
   const [creating, setCreating] = useState(false);
-  const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
-  const [saving, setSaving] = useState(false);
+  const router = useRouter();
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
 
@@ -100,33 +100,8 @@ export function ProjectsPage() {
     }
   }
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    const trimmed = name.trim();
-    if (!trimmed) return;
-    setSaving(true);
-    try {
-      const response = await fetch("/api/projects", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: trimmed, description: description.trim() }),
-      });
-      if (!response.ok) throw new Error(await apiError(response, "Could not create project"));
-      const data = (await response.json()) as { project: ProjectInfo };
-      setProjects((current) => [...current, data.project]);
-      setName("");
-      setDescription("");
-      setCreating(false);
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSaving(false);
-    }
-  }
-
   return (
-    <div className="desktop theme-violet">
+    <div className="desktop projects-page">
       <TopBar active="projects" />
 
       <div className="pj-layout">
@@ -170,31 +145,10 @@ export function ProjectsPage() {
               <h1>PROJECTS</h1>
               <p>Manage and monitor your projects.</p>
             </div>
-            <button type="button" className="pj-new" onClick={() => setCreating((value) => !value)}>
-              {creating ? "✕ Cancel" : "+ New Project"}
+            <button type="button" className="pj-new" onClick={() => setCreating(true)}>
+              + New Project
             </button>
           </header>
-
-          {creating && (
-            <form className="pj-form" onSubmit={submit}>
-              <input
-                autoFocus
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                placeholder="Project name"
-                maxLength={NAME_MAX}
-                aria-label="Project name"
-              />
-              <input
-                value={description}
-                onChange={(event) => setDescription(event.target.value)}
-                placeholder="Short description (optional)"
-                maxLength={DESCRIPTION_MAX}
-                aria-label="Project description"
-              />
-              <button type="submit" disabled={!name.trim() || saving}>{saving ? "Saving..." : "Create"}</button>
-            </form>
-          )}
 
           <section className="pj-stats">
             <div><i>▤</i><b>{projects.length}</b> Total Projects</div>
@@ -248,6 +202,11 @@ export function ProjectsPage() {
                       </span>
                     </div>
                     <p>{item.description}</p>
+                    {item.path && (
+                      <div className="pj-path" title={item.path}>
+                        {item.isGit ? "⑂" : "▢"} {item.path}
+                      </div>
+                    )}
                     <div className="pj-meta">
                       <div>
                         <small>Current Stage</small>
@@ -275,20 +234,31 @@ export function ProjectsPage() {
         </main>
       </div>
 
+      {creating && (
+        <NewProjectWizard
+          onClose={() => setCreating(false)}
+          onCreated={(project) => {
+            setCreating(false);
+            router.push(`/projects/${project.id}?setup=team`);
+          }}
+        />
+      )}
+
       {pending && (
-        <div className="modal-backdrop" onClick={() => setConfirmId(null)}>
+        <div className="modal-backdrop">
           <div
             className="modal"
             role="alertdialog"
             aria-modal="true"
             aria-labelledby="delete-title"
-            onClick={(event) => event.stopPropagation()}
           >
             <h3 id="delete-title">✕ Delete project</h3>
             <p>
               Delete <strong>“{pending.name}”</strong>?
             </p>
-            <p className="modal-note">This permanently deletes the project from the database and cannot be undone.</p>
+            <p className="modal-note">
+              This removes the project from Agent Office. Files in {pending.path || "its folder"} are not deleted.
+            </p>
             <div className="modal-actions">
               <button type="button" className="pj-btn" autoFocus onClick={() => setConfirmId(null)}>Cancel</button>
               <button type="button" className="pj-btn danger" disabled={deleting} onClick={() => void removeProject(pending.id)}>{deleting ? "Deleting..." : "Delete"}</button>

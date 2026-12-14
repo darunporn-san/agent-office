@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import {
   artifacts,
   chatAgents,
@@ -10,7 +10,6 @@ import {
   impactItems,
   knowledgeTabs,
   knowledgeTree,
-  project,
   requirementDiff,
   requirements,
   requirementVersions,
@@ -20,6 +19,7 @@ import {
   testSummary,
   versionHistory,
 } from "@/data/dashboard-mock";
+import { REQUIREMENT_FILE, REQUIREMENT_MAX_BYTES, type ProjectInfo, type RequirementInfo } from "@/data/projects";
 
 export function Panel({
   icon,
@@ -209,44 +209,202 @@ export function TaskBoardPanel() {
   );
 }
 
-export function ProjectOverviewPanel() {
+export function ProjectOverviewPanel({
+  project,
+  requirement,
+}: {
+  project: ProjectInfo;
+  requirement: RequirementInfo | null;
+}) {
   return (
-    <Panel icon="❖" title="PROJECT OVERVIEW" demo>
+    <Panel icon="❖" title="PROJECT OVERVIEW">
       <dl className="overview">
-        <dt>Repository</dt>
-        <dd className="link">{project.repository}</dd>
-        <dt>Tech Stack</dt>
-        <dd className="stack">
-          {project.techStack.map((tech) => (
-            <span className="chip blue" key={tech}>{tech}</span>
-          ))}
+        <dt>Location</dt>
+        <dd className="link" title={project.path}>{project.path || "—"}</dd>
+        <dt>Git</dt>
+        <dd>
+          {project.isGit ? (
+            <span className="green-text">⑂ {project.branch ?? "repository (no commits yet)"}</span>
+          ) : (
+            <span className="muted">Not a git repository</span>
+          )}
         </dd>
-        <dt>Execution Mode</dt>
-        <dd className="green-text">● {project.executionMode}</dd>
+        <dt>Requirement</dt>
+        <dd>
+          {requirement?.exists ? (
+            <span className="green-text">▤ {requirement.file}</span>
+          ) : (
+            <span className="muted">{requirement ? "Not added yet" : "Checking..."}</span>
+          )}
+        </dd>
+        <dt>Created</dt>
+        <dd>{new Date(project.createdAt).toLocaleString()}</dd>
       </dl>
     </Panel>
   );
 }
 
-export function RequirementIntakePanel() {
+function formatBytes(bytes: number): string {
+  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
+}
+
+export function RequirementIntakePanel({
+  projectId,
+  requirement,
+  onSaved,
+}: {
+  projectId: string;
+  requirement: RequirementInfo | null;
+  onSaved: (info: RequirementInfo) => void;
+}) {
+  const [staged, setStaged] = useState<{ content: string; source: string } | null>(null);
+  const [pasting, setPasting] = useState(false);
+  const [pasteText, setPasteText] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  function readFile(file: File) {
+    if (file.size > REQUIREMENT_MAX_BYTES) {
+      setError(`${file.name} is larger than ${REQUIREMENT_MAX_BYTES / 1000} KB`);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === "string" ? reader.result : "";
+      if (!text.trim() || text.includes("\0")) {
+        setError(`${file.name} is empty or is not a text file`);
+        return;
+      }
+      setStaged({ content: text, source: file.name });
+      setPasting(false);
+      setError(null);
+    };
+    reader.onerror = () => setError(`Could not read ${file.name}`);
+    reader.readAsText(file);
+  }
+
+  async function save(content: string) {
+    setSaving(true);
+    setError(null);
+    try {
+      const response = await fetch(`/api/projects/${projectId}/requirement`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content }),
+      });
+      if (!response.ok) {
+        const data = (await response.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(data?.error ?? `Could not save requirement (HTTP ${response.status})`);
+      }
+      const data = (await response.json()) as { requirement: RequirementInfo };
+      onSaved(data.requirement);
+      setStaged(null);
+      setPasting(false);
+      setPasteText("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const pending = staged ?? (pasting && pasteText.trim() ? { content: pasteText, source: "pasted text" } : null);
+
   return (
-    <Panel icon="▤" title="REQUIREMENT INTAKE" demo>
+    <Panel icon="▤" title="REQUIREMENT INTAKE">
+      <input
+        ref={fileInput}
+        type="file"
+        accept=".md,.markdown,.txt,text/markdown,text/plain"
+        hidden
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file) readFile(file);
+        }}
+      />
       <div className="intake-buttons">
-        <button type="button" className="mini-btn cyan">⤒ Upload File</button>
-        <button type="button" className="mini-btn">▤ Paste Text</button>
+        <button type="button" className="mini-btn cyan" onClick={() => fileInput.current?.click()}>⤒ Upload File</button>
+        <button type="button" className="mini-btn" onClick={() => setPasting((value) => !value)}>▤ Paste Text</button>
       </div>
-      <div className="dropzone">
-        <div className="drop-icon">☁</div>
-        Drag &amp; drop a file here, or click to upload
-        <br />
-        (.md, .txt, .docx, .pdf)
-      </div>
+
+      {pasting ? (
+        <textarea
+          className="intake-text"
+          rows={5}
+          value={pasteText}
+          onChange={(event) => setPasteText(event.target.value)}
+          placeholder="Paste the requirement here..."
+        />
+      ) : (
+        <div
+          className={`dropzone${dragging ? " dragging" : ""}`}
+          onClick={() => fileInput.current?.click()}
+          onDragOver={(event) => {
+            event.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(event) => {
+            event.preventDefault();
+            setDragging(false);
+            const file = event.dataTransfer.files?.[0];
+            if (file) readFile(file);
+          }}
+        >
+          <div className="drop-icon">☁</div>
+          Drag &amp; drop a file here, or click to upload
+          <br />
+          (.md, .markdown, .txt)
+        </div>
+      )}
+
+      {pending && (
+        <div className="intake-confirm">
+          <span>
+            {pending.source} · {formatBytes(new TextEncoder().encode(pending.content).length)}
+            {requirement?.exists && <b> — replaces the current {requirement.file}</b>}
+          </span>
+          <div>
+            <button type="button" className="mini-btn green" disabled={saving} onClick={() => void save(pending.content)}>
+              {saving ? "Saving..." : `Save as ${REQUIREMENT_FILE}`}
+            </button>
+            <button
+              type="button"
+              className="mini-btn"
+              disabled={saving}
+              onClick={() => {
+                setStaged(null);
+                setPasteText("");
+                setPasting(false);
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {error && <div className="run-error">{error}</div>}
+
       <div className="pasted">
         <div className="pasted-head">
-          <span>▤ Requirement (Pasted)</span>
-          <span className="muted">3 requirements</span>
+          <span>▤ {requirement?.exists ? requirement.file : "No requirement yet"}</span>
+          {requirement?.exists && (
+            <span className="muted">
+              {requirement.lines} lines · {formatBytes(requirement.bytes)}
+            </span>
+          )}
         </div>
-        <p>อัปเดตระบบ Shopping Cart: เพิ่มรองรับหลาย Coupon, ปรับ API response และเงื่อนไขในการใช้งาน...</p>
+        <p className="intake-preview">
+          {requirement?.exists
+            ? requirement.preview
+            : requirement
+              ? "Upload or paste a requirement to start. It is saved into the project folder."
+              : "Checking..."}
+        </p>
       </div>
     </Panel>
   );
