@@ -17,6 +17,6 @@
     "noEmitOnError": true,
     "types": ["node"]
   },
-  "include": ["../orchestrator/**/*.ts", "../src/lib/**/*.ts", "../src/config/**/*.ts"],
-  "exclude": ["../node_modules", "../.next", "../dist"]
+  "include": ["./**/*.ts"],
+  "exclude": ["./dist", "../node_modules", "../.next"]
 }

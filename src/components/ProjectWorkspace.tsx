@@ -38,16 +38,18 @@ export function ProjectWorkspace({ id }: { id: string }) {
     };
   }, [id]);
 
-  if (result.state === "ready") return <AgentOffice project={result.project} openTeamConfig={setupTeam} />;
+  if (result.state === "ready" && result.project.id === id) {
+    return <AgentOffice key={id} project={result.project} openTeamConfig={setupTeam} />;
+  }
 
   return (
     <div className="desktop">
-      <TopBar active="projects" />
+      <TopBar active="projects" projectView />
       <div className="pj-empty not-found">
-        {result.state === "loading" && <p>Loading...</p>}
+        {(result.state === "loading" || result.state === "ready") && <p>Loading...</p>}
         {result.state === "missing" && <p>Project “{id}” was not found.</p>}
         {result.state === "error" && <p>{result.message}</p>}
-        {result.state !== "loading" && <Link href="/" className="pj-btn">← Back to Projects</Link>}
+        {(result.state === "missing" || result.state === "error") && <Link href="/" className="pj-btn">← Back to Projects</Link>}
       </div>
     </div>
   );

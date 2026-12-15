@@ -1,11 +1,21 @@
 # My Agent Office Dashboard
 
-หน้า Dashboard ดูสถานะทีม Agent ที่ทำงานอยู่ใน Claude Code
-หน้านี้**ไม่สั่งงาน agent เอง** มีหน้าที่แสดงสถานะและเป็นที่กดอนุมัติเท่านั้น
-ตอนเปิดหน้าเว็บจะไม่ยิง `/api/run` จนกว่าจะกด **Follow Run** (หยุดตามด้วย **Stop Following** หรือ **Reset**)
-ถ้าไม่มีรอบที่กำลังรัน จะแสดงข้อมูลจำลอง (Mock Data)
+หน้า Dashboard เริ่มและติดตามรอบงานของทีม Agent ผ่าน Claude Code และรองรับโมเดล GPT สำหรับขั้น BA ผ่านบัญชี ChatGPT หรือ OpenAI API
+เมื่อเปิดหน้า Project ระบบจะแสดงไฟล์ requirement และการตั้งค่าทีมที่บันทึกไว้
+กด **Follow Run** เพื่อเริ่มรอบจาก `requirement.md` ตามทีมที่ตั้งไว้ หรือติดตามรอบที่กำลังทำงานอยู่
+**Stop Following** หยุดแสดงความคืบหน้า และรอบงานยังทำต่อในพื้นหลัง
+ถ้าเริ่มรอบด้วย CLI ให้ส่งพาธของไฟล์ในโปรเจกต์ผ่าน `--requirement` เพื่อให้ Dashboard เชื่อมโยงรอบได้
 
-ระบบ Agent ใช้ **TypeScript Orchestrator** ควบคุม workflow (ไม่ใช้ LLM ควบคุม) และใช้ **Claude Code CLI** เป็น execution engine
+ระบบ Agent ใช้ **TypeScript Orchestrator** ควบคุม workflow และเรียกโมเดลตามการตั้งค่าของ Agent
+
+### ใช้โมเดล GPT กับ BA
+
+ในหน้าโปรเจกต์ เปิด **Configure Team → BA model** เลือกโมเดล แล้วกด **Save team** ก่อนกด **Follow Run** เพื่อเริ่มรอบใหม่ การตั้งค่านี้บันทึกแยกตามโปรเจกต์
+
+- **GPT-6.2 Sol (ChatGPT)** ใช้โควตาของบัญชี ChatGPT ผ่าน `codex exec` ให้ติดตั้ง Codex CLI และลงชื่อเข้าใช้ด้วย ChatGPT ผ่าน `codex login` ในเครื่องที่รัน Dashboard ถ้า CLI อยู่นอก `PATH` ให้ตั้ง `AGENT_CODEX_PATH` ใน `.env.local` เป็นพาธของตัวรัน
+- **GPT-6.2 Sol (API)** และ **GPT-6.2 Astra (API)** ใช้โควตาของโปรเจกต์ OpenAI API ตั้ง `OPENAI_API_KEY` ใน `.env.local` หรือ environment ของโปรเซสที่รัน Orchestrator
+
+รอบที่สำเร็จจาก Dashboard จะอัปเดต `requirements.md` ในโฟลเดอร์ที่แสดงใน **Project Overview → Location** เอกสารออกแบบจะอยู่ใน `docs/` และไฟล์ที่ Agent สร้างหรือแก้จะใช้พาธเดิมภายในโปรเจกต์ ดูผลย้อนหลังผ่าน **Artifacts** และ **Run History** หากเริ่มรอบด้วย CLI ให้ใช้ `--project-dir` ร่วมกับ `--requirement` ที่อยู่ในโฟลเดอร์นั้นเพื่อบันทึกผลส่งมอบ
 
 ## Run
 
@@ -70,12 +80,12 @@ schemas/agent-handoff.schema.json  common handoff schema
 orchestrator/                workflow engine, context builder, runner, validator, token monitor
 ```
 
-Fixed models: BA=haiku, SA/UX-UI/Backend/Frontend/Reviewer/Tester/DevOps=sonnet
+ค่าเริ่มต้น BA=haiku และ SA/UX-UI/Backend/Frontend/Reviewer/Tester/DevOps=sonnet
 ไม่มี auto model escalation และไม่มี `--fallback-model`
 
 ### Execution Safety
 
-- `cwd` ของแต่ละ agent = `../agent-runs/<runId>` เท่านั้น
+- `cwd` ของ Claude Code CLI = `../agent-runs/<runId>`
 - ไม่ใช้ `--dangerously-skip-permissions` และไม่ตั้งเป็น default
 - BA/SA ไม่ได้รับ file tools เพื่อไม่ให้ scan repository
 - ปิด nested agent ผ่าน `--disallowedTools Agent,Task,WebFetch,WebSearch`

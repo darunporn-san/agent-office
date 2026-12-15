@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { CHATGPT_SOL } from "../../src/config/agents.ts";
 import type { AgentRunRequest, AgentRunResult, Handoff } from "../../orchestrator/types.ts";
 
 const scratchRuns = await mkdtemp(path.join(tmpdir(), "agent-runs-test-"));
@@ -54,6 +55,7 @@ const schema = await readFile(path.resolve("schemas/agent-handoff.schema.json"),
 await writeFile(path.join(scratchProject, "schemas", "agent-handoff.schema.json"), schema, "utf8");
 
 const { runWorkflow } = await import("../../orchestrator/workflow-engine.ts");
+const { publishProjectOutputs } = await import("../../orchestrator/project-output.ts");
 const { EXECUTABLE_ROLES } = await import("../../orchestrator/config.ts");
 
 const requirementFile = path.join(scratchProject, "requirement.md");
@@ -61,7 +63,7 @@ await writeFile(requirementFile, "# Requirement v1\nเพิ่มสินค�
 
 const calls: AgentRunRequest[] = [];
 
-function makeHandoff(request: AgentRunRequest): Handoff {
+function makeHandoff(request: Pick<AgentRunRequest, "role" | "runId" | "taskId">): Handoff {
   const isBa = request.role === "ba";
   const name = isBa ? "requirements.json" : "architecture.json";
   return {
@@ -324,6 +326,217 @@ test("requirement delta is passed to BA and changes artifact content", async () 
   assert.equal(baContext.requirementVersion, "2.0.0");
   assert.ok(baContext.inputs.previousRequirements.includes("US-01"));
   assert.ok(String(baContext.inputs.requirementDelta).includes("previousRequirements"));
+});
+
+test("GPT-6.2 Sol runs the BA stage through OpenAI Responses and writes the validated handoff", async (t) => {
+  const runId = "ba-openai";
+  const previousKey = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = "test-key";
+  t.after(() => {
+    if (previousKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = previousKey;
+  });
+
+  const artifactPath = ".agent-office/artifacts/requirements.json";
+  const requirements = {
+    userStories: [{ id: "US-01", requirementIds: ["FR-01"], description: "เพิ่มสินค้าลงตะกร้า" }],
+    businessRules: [],
+    acceptanceCriteria: [],
+    edgeCases: [],
+    openQuestions: [{ id: "OQ-01", question: "จำกัดจำนวนสินค้าหรือไม่?", blocking: false }],
+    changes: [],
+  };
+  const output = {
+    projectId: "agent-office",
+    requirementId: "requirement",
+    requirementVersion: "1.0.0",
+    runId,
+    taskId: "ba-ba",
+    agent: "ba",
+    status: "completed",
+    summary: "BA done with GPT-6.2 Sol",
+    artifacts: [{ name: "Business Requirements", path: artifactPath, mediaType: "application/json", content: JSON.stringify(requirements) }],
+    changedFiles: [],
+    acceptanceCriteria: [],
+    blockers: [],
+    openQuestions: [],
+    nextActions: [{ task: "Review", reason: "Confirm requirements", agent: null }],
+  };
+  const fetchMock = t.mock.method(globalThis, "fetch", async () => Response.json({
+    id: "resp_test",
+    status: "completed",
+    output: [
+      { type: "reasoning" },
+      { type: "message", content: [{ type: "output_text", text: JSON.stringify(output) }] },
+    ],
+    usage: { input_tokens: 60, input_tokens_details: { cached_tokens: 20 }, output_tokens: 10 },
+  }));
+
+  const result = await runWorkflow({
+    runId, requirementPath: requirementFile, roles: ["ba", "sa"], stopAfter: "ba", baModel: "gpt-6.2-sol",
+  }, silent);
+
+  assert.equal(result.status, "completed");
+  assert.equal(fetchMock.mock.callCount(), 1);
+  const [url, request] = fetchMock.mock.calls[0].arguments as unknown as [string, RequestInit];
+  const body = JSON.parse(request.body as string);
+  assert.equal(url, "https://api.openai.com/v1/responses");
+  assert.equal(new Headers(request.headers).get("Authorization"), "Bearer test-key");
+  assert.equal(body.model, "gpt-6.2-sol");
+  assert.equal(body.store, false);
+  assert.ok(body.input[1].content.includes("เพิ่มสินค้าลงตะกร้า"));
+  assert.equal(body.text.format.strict, true);
+  const nextAction = body.text.format.schema.properties.nextActions.items;
+  assert.ok(nextAction.required.includes("agent"));
+  assert.deepEqual(nextAction.properties.agent.type, ["string", "null"]);
+  assert.deepEqual(Object.keys(result.stages), ["ba"]);
+  assert.deepEqual(JSON.parse(await readFile(path.join(result.runDir, artifactPath), "utf8")), requirements);
+  const markdownPath = ".agent-office/artifacts/requirements.md";
+  assert.ok(result.stages.ba.artifactPaths?.includes(markdownPath));
+  const markdown = await readFile(path.join(result.runDir, markdownPath), "utf8");
+  assert.match(markdown, /## User Stories\n\n- \*\*US-01\*\* เพิ่มสินค้าลงตะกร้า/);
+  assert.match(markdown, /  - \*\*Requirement IDs\*\* FR-01/);
+  assert.match(markdown, /## Open Questions\n\n- \*\*OQ-01\*\* จำกัดจำนวนสินค้าหรือไม่\?\n  - \*\*Blocking\*\* No/);
+  assert.deepEqual(result.handoffs["ba-ba"].nextActions, [{ task: "Review", reason: "Confirm requirements" }]);
+  assert.equal(result.usage?.totalInputTokens, 40);
+  const usage = JSON.parse(await readFile(path.join(result.runDir, ".agent-office", "usage.json"), "utf8"));
+  assert.equal(usage.totalCacheReadInputTokens, 20);
+  assert.equal(usage.totalCostUsd, null);
+});
+
+test("OpenAI credit exhaustion reports a billing error without retrying BA", async (t) => {
+  const previousKey = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = "test-key";
+  t.after(() => {
+    if (previousKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = previousKey;
+  });
+
+  const fetchMock = t.mock.method(globalThis, "fetch", async () => Response.json({
+    error: { type: "insufficient_quota", code: "credit_balance_exhausted" },
+  }, { status: 429 }));
+
+  const result = await runWorkflow({
+    runId: "ba-no-api-credits",
+    requirementPath: requirementFile,
+    roles: ["ba"],
+    stopAfter: "ba",
+    baModel: "gpt-6.2-sol",
+  }, silent);
+
+  assert.equal(result.status, "failed");
+  assert.match(result.stages.ba.summary, /OpenAI API credits exhausted/);
+  assert.equal(fetchMock.mock.callCount(), 1);
+  const state = JSON.parse(await readFile(path.join(result.runDir, ".agent-office", "state.json"), "utf8"));
+  assert.match(state.error, /OpenAI API credits exhausted/);
+});
+
+test("ChatGPT Sol uses signed-in Codex without forwarding the API key", async (t) => {
+  const runId = "ba-chatgpt-sol";
+  const fakeCodex = path.join(scratchProject, "fake-codex.mjs");
+  const previousPath = process.env.AGENT_CODEX_PATH;
+  const previousKey = process.env.OPENAI_API_KEY;
+  process.env.AGENT_CODEX_PATH = fakeCodex;
+  process.env.OPENAI_API_KEY = "test-api-key";
+  t.after(() => {
+    if (previousPath === undefined) delete process.env.AGENT_CODEX_PATH;
+    else process.env.AGENT_CODEX_PATH = previousPath;
+    if (previousKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = previousKey;
+  });
+  const handoff = makeHandoff({ role: "ba", runId, taskId: "ba-ba" });
+  const document = "# Business Requirements\n\n## Functional Requirements\n\n- **FR-01** เพิ่มสินค้าลงตะกร้า\n";
+  handoff.artifacts[0].content = JSON.stringify({ markdown: document });
+  await writeFile(fakeCodex, `
+    import assert from "node:assert/strict";
+    import { existsSync, readFileSync, writeFileSync } from "node:fs";
+    assert.equal(process.env.OPENAI_API_KEY, undefined);
+    assert.equal(process.env.CODEX_API_KEY, undefined);
+    const args = process.argv.slice(2);
+    if (args.includes("login") && args.includes("status")) {
+      writeFileSync(".agent-office/login-checked", "");
+      console.log("Logged in using ChatGPT");
+    } else {
+      assert.ok(existsSync(".agent-office/login-checked"));
+      assert.ok(args.includes("exec") && args.includes("--json") && args.includes("read-only"));
+      assert.equal(args[args.indexOf("--model") + 1], "gpt-6.2-sol");
+      assert.ok(readFileSync(0, "utf8").includes("เพิ่มสินค้าลงตะกร้า"));
+      const schema = JSON.parse(readFileSync(args[args.indexOf("--output-schema") + 1], "utf8"));
+      assert.ok(schema.properties.nextActions.items.required.includes("agent"));
+      console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text:JSON.stringify(${JSON.stringify(handoff)})}}));
+      console.log(JSON.stringify({type:"turn.completed",usage:{input_tokens:52,cached_input_tokens:2,output_tokens:20}}));
+    }
+  `, "utf8");
+
+  const result = await runWorkflow({
+    runId, requirementPath: requirementFile, roles: ["ba"], stopAfter: "ba", baModel: CHATGPT_SOL,
+  }, silent);
+
+  assert.equal(result.status, "completed", result.message);
+  assert.equal(result.usage?.totalInputTokens, 50);
+  const artifacts = path.join(result.runDir, ".agent-office", "artifacts");
+  assert.deepEqual(JSON.parse(await readFile(path.join(artifacts, "requirements.json"), "utf8")), { markdown: document });
+  assert.equal(await readFile(path.join(artifacts, "requirements.md"), "utf8"), document);
+});
+
+test("successful runs update the BA document and SA artifacts in the project", async () => {
+  const projectDir = path.join(scratchProject, "publish-documents");
+  await mkdir(projectDir);
+  const requirementPath = path.join(projectDir, "requirement.md");
+  const requirement = "# Project requirement";
+  await writeFile(requirementPath, requirement, "utf8");
+  const run = (runId: string) => runWorkflow({
+    runId, projectDir, requirementPath, roles: ["ba", "sa"], stopAfter: "sa",
+  }, silent, undefined, async (request) => {
+    const result = await fakeRunner(request);
+    const artifact = result.handoff!.artifacts[0];
+    if (request.role === "ba") {
+      artifact.name = "Business Requirements";
+      artifact.path = ".agent-office/artifacts/requirements.md";
+      artifact.mediaType = "text/markdown";
+      artifact.content = `# Requirements\n\n${runId}\n`;
+    } else {
+      artifact.name = "Architecture";
+      artifact.content = JSON.stringify({ revision: runId });
+    }
+    return result;
+  });
+
+  const first = await run("publish-docs-first");
+  assert.equal(first.status, "completed", first.message);
+  assert.deepEqual(first.publishedFiles, ["requirements.md", "docs/architecture.json"]);
+  const second = await run("publish-docs-second");
+  assert.equal(second.status, "completed", second.message);
+  assert.deepEqual((await readdir(projectDir)).sort(), ["docs", "requirement.md", "requirements.md"]);
+  assert.equal(await readFile(path.join(projectDir, "requirement.md"), "utf8"), requirement);
+  assert.match(await readFile(path.join(projectDir, "requirements.md"), "utf8"), /publish-docs-second/);
+  assert.deepEqual(JSON.parse(await readFile(path.join(projectDir, "docs", "architecture.json"), "utf8")), { revision: "publish-docs-second" });
+  assert.match(await readFile(path.join(first.runDir, ".agent-office", "artifacts", "requirements.md"), "utf8"), /publish-docs-first/);
+});
+
+test("generated source is published at its project path without touching the requirement", async () => {
+  const projectDir = path.join(scratchProject, "publish-source");
+  const runDir = path.join(scratchRuns, "publish-source");
+  await mkdir(projectDir);
+  await mkdir(path.join(runDir, "src"), { recursive: true });
+  const requirementPath = path.join(projectDir, "requirement.md");
+  await writeFile(requirementPath, "# Project requirement", "utf8");
+  const generated = path.join(runDir, "src", "main.ts");
+  const handoff = makeHandoff({ role: "frontend", runId: "publish-source", taskId: "frontend-frontend" });
+  handoff.artifacts = [];
+  handoff.changedFiles = [{ path: "src/main.ts", changeType: "added" }, { path: "package.json", changeType: "added" }];
+  await writeFile(generated, "export const version = 1;\n", "utf8");
+  await writeFile(path.join(runDir, "package.json"), "{}", "utf8");
+
+  assert.deepEqual(await publishProjectOutputs(projectDir, requirementPath, runDir, [handoff], () => true), ["src/main.ts", "package.json"]);
+  await writeFile(generated, "export const version = 2;\n", "utf8");
+  await publishProjectOutputs(projectDir, requirementPath, runDir, [handoff], () => true);
+  assert.equal(await readFile(path.join(projectDir, "src", "main.ts"), "utf8"), "export const version = 2;\n");
+  assert.deepEqual(await readdir(path.join(projectDir, "src")), ["main.ts"]);
+
+  handoff.changedFiles.push({ path: "requirement.md", changeType: "modified" });
+  await assert.rejects(publishProjectOutputs(projectDir, requirementPath, runDir, [handoff], () => true), /requirement\.md/);
+  assert.equal(await readFile(requirementPath, "utf8"), "# Project requirement");
 });
 
 test("cleanup scratch dirs", async () => {

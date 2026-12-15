@@ -28,3 +28,18 @@ export function modelForRole(role: string): AgentModel | undefined {
   const key = roleKeys[role];
   return key ? agents[key] : undefined;
 }
+
+export const SOL_MODEL = "gpt-6.2-sol";
+export const CHATGPT_SOL = "chatgpt:gpt-6.2-sol";
+
+export const BA_MODELS = {
+  [agents.ba]: "Claude Haiku",
+  [CHATGPT_SOL]: "GPT-6.2 Sol (ChatGPT)",
+  [SOL_MODEL]: "GPT-6.2 Sol (API)",
+  "gpt-6.2-astra": "GPT-6.2 Astra (API)",
+} as const;
+export type BaModel = keyof typeof BA_MODELS;
+
+export function isBaModel(value: unknown): value is BaModel {
+  return typeof value === "string" && Object.hasOwn(BA_MODELS, value);
+}

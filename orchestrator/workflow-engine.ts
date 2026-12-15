@@ -2,6 +2,8 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
+import { CHATGPT_SOL, SOL_MODEL } from "../src/config/agents.ts";
+import { BA_REQUIREMENTS_JSON, BA_REQUIREMENTS_MARKDOWN, renderRequirementsMarkdown } from "../src/lib/requirements-markdown.ts";
 import {
   beginStage,
   doneStage,
@@ -13,6 +15,8 @@ import {
 import { isExecutableInPhase, isRoleEnabled, loadRoles } from "./config.ts";
 import { buildContext, composePrompt } from "./context-builder.ts";
 import { runClaudeCli } from "./claude-cli-runner.ts";
+import { runChatGptBa } from "./chatgpt-ba-runner.ts";
+import { runOpenAiBa } from "./openai-ba-runner.ts";
 import {
   artifactsDir,
   assertInsideRunsRoot,
@@ -21,6 +25,7 @@ import {
   officeDir,
   resolveRunDir,
 } from "./paths.ts";
+import { publishProjectOutputs } from "./project-output.ts";
 import { budgetWarnings, readExecutions, recordExecution, summarizeUsage } from "./token-monitor.ts";
 import type { Handoff, RoleKey, StageRecord, WorkflowOptions } from "./types.ts";
 import { ROLE_LABELS } from "./types.ts";
@@ -37,6 +42,7 @@ export interface WorkflowResult {
   status: "completed" | "failed" | "blocked" | "awaiting_approval";
   stages: Record<string, StageRecord>;
   handoffs: Record<string, Handoff>;
+  publishedFiles?: string[];
   usage: {
     totalInputTokens: number;
     totalOutputTokens: number;
@@ -88,6 +94,10 @@ const STAGES: StageDefinition[] = [
   },
 ];
 
+export function workflowStagesFor(roles: readonly RoleKey[]) {
+  return STAGES.filter((stage) => roles.includes(stage.role));
+}
+
 function requirementIdFromPath(filePath: string): string {
   return path.basename(filePath).replace(/\.md$/i, "").replace(/[^a-zA-Z0-9-]/g, "-");
 }
@@ -112,6 +122,28 @@ async function writeHandoffArtifacts(runDir: string, handoff: Handoff): Promise<
     written.push(artifact.path);
   }
   return written;
+}
+
+async function writeBaMarkdown(runDir: string, handoff: Handoff, reused = false): Promise<string[]> {
+  if (handoff.agent !== "ba" || handoff.status !== "completed") return [];
+  const findArtifact = (filename: string) => handoff.artifacts.find((artifact) =>
+    artifact.name === filename || path.posix.basename(artifact.path.replace(/\\/g, "/")) === filename,
+  );
+  const document = findArtifact(BA_REQUIREMENTS_MARKDOWN)?.content;
+  const source = findArtifact(BA_REQUIREMENTS_JSON);
+  const markdown = document?.trim() ? document
+    : source?.content === undefined ? null : renderRequirementsMarkdown(source.content);
+  if (!markdown) return [];
+
+  const output = path.join(artifactsDir(runDir), BA_REQUIREMENTS_MARKDOWN);
+  assertInsideRunsRoot(output);
+  await mkdir(path.dirname(output), { recursive: true });
+  try {
+    await writeFile(output, markdown, { encoding: "utf8", flag: reused ? "wx" : "w" });
+  } catch (error) {
+    if (!reused || (error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  return [path.relative(runDir, output).split(path.sep).join("/")];
 }
 
 async function stateHasStage(runDir: string, stageName: string): Promise<boolean> {
@@ -167,7 +199,7 @@ export async function runWorkflow(
   options: WorkflowOptions,
   logger: Logger,
   signal?: AbortSignal,
-  runner: RunnerFn = runClaudeCli,
+  runner?: RunnerFn,
 ): Promise<WorkflowResult> {
   const runDir = resolveRunDir(options.runId);
   assertInsideRunsRoot(runDir);
@@ -245,6 +277,10 @@ export async function runWorkflow(
       return;
     }
 
+    const modelChoice = role === "ba" ? options.baModel ?? profile.model : profile.model;
+    const usesChatGpt = modelChoice === CHATGPT_SOL;
+    const model = usesChatGpt ? SOL_MODEL : modelChoice;
+    const runAgent = runner ?? (usesChatGpt ? runChatGptBa : model === profile.model ? runClaudeCli : runOpenAiBa);
     const context = await buildContext({
       role,
       runId: options.runId,
@@ -252,14 +288,14 @@ export async function runWorkflow(
       requirementId,
       requirementVersion,
       requirement,
-      model: profile.model,
+      model,
       runDir,
       previousRequirements: previousRequirements ?? undefined,
       handoffs,
     });
     const inputHash = hash({
       role,
-      model: profile.model,
+      model: modelChoice,
       requirementVersion,
       inputs: context.inputs,
     });
@@ -272,7 +308,10 @@ export async function runWorkflow(
           status: "completed",
           summary: `reuse artifact เดิม (ไม่เรียก LLM): ${reused.summary}`,
           handoffPath: path.join(handoffsDir(runDir), `${taskId}.json`),
-          artifactPaths: reused.artifacts.map((artifact) => artifact.path),
+          artifactPaths: [...new Set([
+            ...await writeBaMarkdown(runDir, reused, true),
+            ...reused.artifacts.map((artifact) => artifact.path),
+          ])],
         };
         handoffs[taskId] = reused;
         logger.info(`reuse ${stage.stateStage}: input ไม่เปลี่ยนและมี artifact เดิม`);
@@ -280,7 +319,7 @@ export async function runWorkflow(
       }
     }
 
-    logger.info(`start ${stage.stateStage} (${label}) model=${profile.model}`);
+    logger.info(`start ${stage.stateStage} (${label}) model=${modelChoice}`);
     if (!(await stateHasStage(runDir, stage.stateStage))) {
       await beginStage(runDir, stage.stateStage, label);
     }
@@ -304,14 +343,14 @@ export async function runWorkflow(
         taskId,
         prompt: composePrompt(context),
         systemPrompt: context.systemPrompt,
-        model: profile.model,
+        model,
         tools: profile.tools.join(","),
         sessionId: crypto.randomUUID(),
         timeoutMs: profile.budget.timeoutMs,
         attempt,
       };
 
-      result = await runner(request, {
+      result = await runAgent(request, {
         signal,
         onLog: (line) => logger.info(`  [${label}] ${line.slice(0, 160)}`),
       });
@@ -325,6 +364,7 @@ export async function runWorkflow(
         .filter(Boolean)
         .join("; ");
       logger.warn(`attempt ${attempt + 1}/${maxRetry + 1} failed: ${lastError}`);
+      if (result.retryable === false) break;
     }
 
     if (!handoff) {
@@ -338,6 +378,7 @@ export async function runWorkflow(
     }
 
     const written = await writeHandoffArtifacts(runDir, handoff);
+    const markdown = await writeBaMarkdown(runDir, handoff);
     const handoffFile = path.join(handoffsDir(runDir), `${taskId}.json`);
     await writeJson(handoffFile, handoff);
     await writeFile(path.join(contextDir(runDir), `${taskId}.input-hash`), inputHash, "utf8");
@@ -351,7 +392,7 @@ export async function runWorkflow(
             : "blocked",
       summary: handoff.summary,
       handoffPath: handoffFile,
-      artifactPaths: written,
+      artifactPaths: [...new Set([...markdown, ...written])],
     };
     handoffs[taskId] = handoff;
 
@@ -501,12 +542,34 @@ export async function runWorkflow(
     status = "completed";
   }
 
+  let publishedFiles: string[] | undefined;
+  if (status === "completed" && options.projectDir) {
+    try {
+      if (await readFile(path.resolve(options.requirementPath), "utf8") !== requirement) {
+        throw new Error("requirement ถูกแก้ไขระหว่างรอบงาน ให้เริ่มรอบใหม่จากไฟล์ล่าสุด");
+      }
+      publishedFiles = await publishProjectOutputs(
+        options.projectDir,
+        options.requirementPath,
+        runDir,
+        Object.values(handoffs),
+        (role) => profiles[role].writeAccess,
+      );
+      if (publishedFiles.length) message += ` · บันทึก ${publishedFiles.length} ไฟล์ในโฟลเดอร์โปรเจกต์`;
+    } catch (error) {
+      status = "failed";
+      message = `บันทึกผลลงโฟลเดอร์โปรเจกต์ไม่สำเร็จ: ${error instanceof Error ? error.message : String(error)}`;
+      await errorRun(runDir, message);
+    }
+  }
+
   const result: WorkflowResult = {
     runId: options.runId,
     runDir,
     status,
     stages,
     handoffs,
+    publishedFiles,
     usage: usageSummary
       ? {
           totalInputTokens: usageSummary.totalInputTokens,

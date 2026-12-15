@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { agents, BA_MODELS, isBaModel, type BaModel } from "@/config/agents";
 import type { TeamRole } from "@/data/projects";
-import type { TeamMember } from "@/data/types";
 
 async function apiError(response: Response, fallback: string): Promise<string> {
   const data = (await response.json().catch(() => null)) as { error?: string } | null;
@@ -16,10 +16,11 @@ export function TeamConfigModal({
 }: {
   projectId: string;
   onClose: () => void;
-  onSaved: (members: TeamMember[]) => void;
+  onSaved: (roles: TeamRole[]) => void;
 }) {
   const [roles, setRoles] = useState<TeamRole[] | null>(null);
   const [enabled, setEnabled] = useState<Record<string, boolean>>({});
+  const [baModel, setBaModel] = useState<BaModel>(agents.ba);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -29,10 +30,11 @@ export function TeamConfigModal({
       try {
         const response = await fetch(`/api/projects/${projectId}/team`, { cache: "no-store" });
         if (!response.ok) throw new Error(await apiError(response, "Could not load team"));
-        const data = (await response.json()) as { roles: TeamRole[] };
+        const data = (await response.json()) as { roles: TeamRole[]; baModel: BaModel };
         if (cancelled) return;
         setRoles(data.roles);
         setEnabled(Object.fromEntries(data.roles.map((role) => [role.key, role.enabled])));
+        setBaModel(data.baModel);
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : String(err));
       }
@@ -59,11 +61,11 @@ export function TeamConfigModal({
       const response = await fetch(`/api/projects/${projectId}/team`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled }),
+        body: JSON.stringify({ enabled, baModel }),
       });
       if (!response.ok) throw new Error(await apiError(response, "Could not save team"));
-      const data = (await response.json()) as { members: TeamMember[] };
-      onSaved(data.members);
+      const data = (await response.json()) as { roles: TeamRole[] };
+      onSaved(data.roles);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -96,7 +98,9 @@ export function TeamConfigModal({
                   <span className="dot" style={{ background: role.color }} />
                   <strong>{role.role}</strong>
                   <span className="muted">{role.name}</span>
-                  <span className="agent-model">{role.model}</span>
+                  <span className="agent-model">
+                    {role.key === "ba" ? BA_MODELS[baModel] : role.model}
+                  </span>
                 </label>
               </li>
             ))}
@@ -104,11 +108,28 @@ export function TeamConfigModal({
         )}
 
         {roles && (
-          <p className="modal-note">
-            {enabledKeys.length} / {roles.length} enabled · orchestrator <code>--agents {enabledKeys.join(",") || "—"}</code>
-            <br />
-            Only roles allowed by <code>AGENT_EXECUTABLE_ROLES</code> actually run (default: BA, SA).
-          </p>
+          <>
+            <label className="team-model">
+              BA model
+              <select
+                className="pj-select"
+                value={baModel}
+                disabled={saving}
+                onChange={(event) => {
+                  if (isBaModel(event.target.value)) setBaModel(event.target.value);
+                }}
+              >
+                {Object.entries(BA_MODELS).map(([model, label]) => (
+                  <option value={model} key={model}>{label}</option>
+                ))}
+              </select>
+            </label>
+            <p className="modal-note">
+              {enabledKeys.length} / {roles.length} enabled for the next run
+              <br />
+              Only roles allowed by <code>AGENT_EXECUTABLE_ROLES</code> actually run (default: BA, SA).
+            </p>
+          </>
         )}
 
         {error && <div className="pj-error" role="alert">{error}</div>}

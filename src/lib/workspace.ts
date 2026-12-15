@@ -201,7 +201,7 @@ export async function readRequirement(projectPath: string): Promise<RequirementI
       bytes: info.size,
       lines: text.split(/\r?\n/).length,
       updatedAt: info.mtimeMs,
-      preview: text.slice(0, 600),
+      preview: text,
     };
   } catch {
     return { exists: false, file: REQUIREMENT_FILE, bytes: 0, lines: 0, updatedAt: null, preview: "" };

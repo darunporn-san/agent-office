@@ -1,295 +1,289 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import {
-  activities as initialActivities,
-  agents as mockAgents,
-  workflow as mockWorkflow,
-} from "@/data/mock";
-import { modelForRole } from "@/config/agents";
-import { applyRun, liveWorkflow, runActivities, type RunSnapshot } from "@/data/run";
 import Link from "next/link";
-import { requirements, tasks } from "@/data/dashboard-mock";
-import type { ProjectInfo, RequirementInfo } from "@/data/projects";
-import type { Activity, Agent, TeamMember } from "@/data/types";
-import { PixelCorner, PixelDesk, PixelFace } from "./PixelScene";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type MouseEvent } from "react";
+import type { ProjectInfo, RequirementInfo, TeamRole } from "@/data/projects";
+import { activeOf, applyRun, liveWorkflow, runActivities, type ProjectRunIndex, type RunSnapshot } from "@/data/run";
+import type { Agent } from "@/data/types";
+import { Panel, ProjectOverviewPanel, RequirementIntakePanel } from "./Panels";
+import { PixelDesk, PixelFace } from "./PixelScene";
 import { TeamConfigModal } from "./TeamConfigModal";
 import { TopBar } from "./TopBar";
-import {
-  AgentChatPanel,
-  ArtifactsPanel,
-  GitPanel,
-  KnowledgePanel,
-  Panel,
-  ProjectOverviewPanel,
-  RequirementIntakePanel,
-  RequirementsPanel,
-  TaskBoardPanel,
-  TestLoopPanel,
-  VersionControlPanel,
-} from "./Panels";
 
-const ROLES = ["BA", "SA", "UX/UI", "Backend", "Frontend", "DevOps", "Reviewer", "Tester"];
-
-const PRESETS = ["Frontend Only – Existing API", "Full Stack", "Backend Only", "Review & Test Only"];
-
-const isSkipped = (agent?: Agent) => !agent || agent.task.startsWith("ไม่ได้");
-
-const statusLabel = {
+const STATUS_LABEL = {
   working: "Working",
   idle: "Idle",
   completed: "Done",
   error: "Failed",
 };
 
-const spareAgents: Array<Pick<Agent, "name" | "role" | "color">> = [
-  { name: "Echo", role: "วิจัย", color: "#f87171" },
-  { name: "Orbit", role: "วิเคราะห์", color: "#38bdf8" },
-  { name: "Mochi", role: "ผู้ช่วย", color: "#f9a8d4" },
-  { name: "Volt", role: "อัตโนมัติ", color: "#fde047" },
-];
-
 const STALL_MS = 30 * 60_000;
 const HEARTBEAT_STALL_MS = 20_000;
 const RUN_POLL_MS = 700;
-const LIST_POLL_MS = 2000;
+const STARTUP_GRACE_MS = 30_000;
+const runClock = new Intl.DateTimeFormat("th-TH", { dateStyle: "short", timeStyle: "short" });
 
-const nowClock = () => new Date().toLocaleTimeString("th-TH", { hour12: false });
+type SaveMarkdownPicker = (options: {
+  suggestedName: string;
+  startIn: "downloads";
+  types: Array<{ description: string; accept: Record<string, string[]> }>;
+}) => Promise<FileSystemFileHandle>;
 
-function toAgent(member: TeamMember): Agent {
+function toAgent(member: TeamRole): Agent {
   return {
-    id: member.role.toLowerCase(),
+    id: member.key,
     name: member.name,
     role: member.role,
     status: "idle",
-    task: "รอเริ่มรอบงานจริง",
+    task: "",
     color: member.color,
   };
 }
 
 export function AgentOffice({ project, openTeamConfig = false }: { project: ProjectInfo; openTeamConfig?: boolean }) {
-  const [team, setTeam] = useState<TeamMember[]>([]);
+  const [team, setTeam] = useState<TeamRole[] | null>(null);
   const [teamError, setTeamError] = useState<string | null>(null);
-  const [agents, setAgents] = useState<Agent[]>(mockAgents);
-  const [activities, setActivities] = useState<Activity[]>(initialActivities);
-  const [running, setRunning] = useState(false);
-  const [armed, setArmed] = useState(false);
-  const [approved, setApproved] = useState(false);
-  const [run, setRun] = useState<RunSnapshot | null>(null);
-  const [runError, setRunError] = useState<string | null>(null);
-  const [deciding, setDeciding] = useState(false);
-  const [preset, setPreset] = useState(PRESETS[0] ?? "");
-  const [teamModal, setTeamModal] = useState(openTeamConfig);
   const [requirement, setRequirement] = useState<RequirementInfo | null>(null);
-  const nextActivityId = useRef(initialActivities.length + 1);
-  const tick = useRef(0);
-  const spareIndex = useRef(0);
+  const [requirementError, setRequirementError] = useState<string | null>(null);
+  const [teamModal, setTeamModal] = useState(openTeamConfig);
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
+  const [run, setRun] = useState<RunSnapshot | null>(null);
+  const [runIndex, setRunIndex] = useState<ProjectRunIndex | null>(null);
+  const [indexError, setIndexError] = useState(false);
+  const [runError, setRunError] = useState<string | null>(null);
+  const [decisionError, setDecisionError] = useState<string | null>(null);
+  const [deciding, setDeciding] = useState(false);
+  const [savingOutput, setSavingOutput] = useState(false);
+  const [outputMessage, setOutputMessage] = useState<{ text: string; error?: boolean } | null>(null);
   const progress = useRef({ signature: "", at: 0 });
   const followedId = useRef<string | undefined>(undefined);
-  const dismissedId = useRef<string | undefined>(undefined);
-  const followLatest = useRef(false);
+  const requestedRun = useRef(false);
 
-  const runState = run?.state ?? null;
+  const projectId = encodeURIComponent(project.id);
+  const projectQuery = `projectId=${projectId}`;
   const runId = run?.runId;
+  const runState = run?.state;
+  const baOutput = run?.baOutput ?? runIndex?.latestBaOutput;
   const runFinished = runState?.finished ?? false;
-  const runActive = !!run && !runFinished && !runError;
-  const awaiting = runActive && !!runState?.awaitingApproval;
+  const following = !!runId && !runFinished;
+  const awaiting = !!runState?.awaitingApproval && !runFinished && !runError;
 
-  // โหลด team config จาก server (เฉพาะ enabled agents) — ใช้เป็น basis ของ Team Status
-  const applyTeam = useCallback((members: TeamMember[]) => {
-    setTeam(members);
-    setAgents((current) => [
-      ...members.map(toAgent),
-      ...current.filter((agent) => !ROLES.includes(agent.role)),
-    ]);
+  const applyTeam = useCallback((roles: TeamRole[]) => {
+    setTeam(roles);
     setTeamError(null);
   }, []);
 
+  const refreshRunIndex = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const response = await fetch(`/api/run?${projectQuery}`, { cache: "no-store", signal });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const index = await response.json() as ProjectRunIndex;
+      if (signal?.aborted) return;
+      setRunIndex(index);
+      setIndexError(false);
+      return index;
+    } catch {
+      if (!signal?.aborted) setIndexError(true);
+    }
+  }, [projectQuery]);
+
   useEffect(() => {
     let cancelled = false;
-    const loadTeam = async () => {
-      try {
-        const response = await fetch(`/api/projects/${project.id}/team`, { cache: "no-store" });
-        if (!response.ok) throw new Error(`Could not load team (HTTP ${response.status})`);
-        const data = (await response.json()) as { members: TeamMember[] };
-        if (!cancelled) applyTeam(data.members);
-      } catch (error) {
-        if (!cancelled) setTeamError(error instanceof Error ? error.message : String(error));
-      }
-    };
-    void loadTeam();
-    return () => {
-      cancelled = true;
-    };
+    fetch(`/api/projects/${encodeURIComponent(project.id)}/team`, { cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`โหลดการตั้งค่าทีมไม่ได้ (HTTP ${response.status})`);
+        const data = (await response.json()) as { roles: TeamRole[] };
+        if (!cancelled) applyTeam(data.roles);
+      })
+      .catch((error: Error) => {
+        if (!cancelled) setTeamError(error.message);
+      });
+    return () => { cancelled = true; };
   }, [project.id, applyTeam]);
 
   useEffect(() => {
     let cancelled = false;
-    fetch(`/api/projects/${project.id}/requirement`, { cache: "no-store" })
-      .then((response) => (response.ok ? response.json() : null))
-      .then((data: { requirement?: RequirementInfo } | null) => {
-        if (!cancelled && data?.requirement) setRequirement(data.requirement);
+    fetch(`/api/projects/${encodeURIComponent(project.id)}/requirement`, { cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`อ่าน requirement ไม่ได้ (HTTP ${response.status})`);
+        const data = (await response.json()) as { requirement: RequirementInfo };
+        if (!cancelled) setRequirement((current) => current ?? data.requirement);
       })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
+      .catch((error: Error) => {
+        if (!cancelled) setRequirementError(error.message);
+      });
+    return () => { cancelled = true; };
   }, [project.id]);
 
-  const liveAgents = useMemo(
-    () => (runState ? agents.map((agent) => applyRun(agent, runState)) : agents),
-    [agents, runState],
-  );
-
-  const stats = useMemo(
-    () => ({
-      total: liveAgents.length,
-      working: liveAgents.filter((agent) => agent.status === "working").length,
-      completed: liveAgents.filter((agent) => agent.status === "completed").length,
-      idle: liveAgents.filter((agent) => agent.status === "idle").length,
-      tokens: run?.usage
-        ? run.usage.totalInputTokens +
-          run.usage.totalOutputTokens +
-          run.usage.totalCacheReadInputTokens +
-          run.usage.totalCacheCreationInputTokens
-        : null,
-      cost: run?.usage?.totalCostUsd ?? null,
-    }),
-    [liveAgents, run],
-  );
-
-  const steps = runState ? liveWorkflow(runState) : mockWorkflow;
-  const feed = runState ? runActivities(runState) : activities;
-
   useEffect(() => {
-    followedId.current = runId;
-  }, [runId]);
+    const controller = new AbortController();
+    const options = { cache: "no-store", signal: controller.signal } as const;
 
-  // mock feed: เริ่มเมื่อกด Resume All เท่านั้น และไม่ทำงานขณะตามรอบจริง
-  useEffect(() => {
-    if (!running || run) return;
-
-    const timer = window.setInterval(() => {
-      const agent = agents[tick.current % agents.length];
-      tick.current += 1;
-      if (!agent || agent.status === "idle") return;
-
-      setActivities((current) => [
-        {
-          id: nextActivityId.current++,
-          agent: agent.name,
-          message: `${agent.name}: ${agent.task}`,
-          time: nowClock(),
-          tone: "info" as Activity["tone"],
-        },
-        ...current,
-      ].slice(0, 12));
-    }, 3500);
-
-    return () => window.clearInterval(timer);
-  }, [agents, running, run]);
-
-  useEffect(() => {
-    if (!armed) return;
-    let cancelled = false;
-
-    const checkRuns = async () => {
+    async function loadLatestResult() {
+      const index = await refreshRunIndex(controller.signal);
+      const latest = index?.runs[0];
+      if (!latest || requestedRun.current) return;
       try {
-        const response = await fetch("/api/run", { cache: "no-store" });
+        const response = await fetch(`/api/run/${encodeURIComponent(latest.runId)}?${projectQuery}`, options);
         if (!response.ok) return;
-        const data = (await response.json()) as { runs: Array<{ runId: string }> };
-        if (cancelled) return;
-
-        const latest = data.runs[0]?.runId;
-        const followed = followedId.current;
-
-        if (followLatest.current) {
-          followLatest.current = false;
-          if (!latest) {
-            setArmed(false);
-            setActivities((current) => [
-              {
-                id: nextActivityId.current++,
-                agent: "System",
-                message: "ยังไม่พบรอบที่รัน — เริ่มรัน Claude Code ก่อน แล้วกด Follow Run อีกครั้ง",
-                time: nowClock(),
-                tone: "info" as Activity["tone"],
-              },
-              ...current,
-            ].slice(0, 12));
-            return;
-          }
-          progress.current = { signature: "", at: Date.now() };
-          setRunError(null);
-          setRun({ runId: latest, state: null });
-          return;
-        }
-
-        if (followed && !data.runs.some((item) => item.runId === followed)) {
-          setRun(null);
-          setRunError(null);
-        } else if (latest && latest !== followed && latest !== dismissedId.current) {
-          progress.current = { signature: "", at: Date.now() };
-          setRunError(null);
-          setRun({ runId: latest, state: null });
+        const snapshot = await response.json() as RunSnapshot;
+        if (!controller.signal.aborted && !requestedRun.current && snapshot.state?.finished) {
+          setRun((current) => current ?? snapshot);
+          setRunError(snapshot.state.error ?? null);
         }
       } catch {
-        // เซิร์ฟเวอร์ยังไม่พร้อม ลองใหม่รอบถัดไป
+        // Follow Run remains available when the latest result cannot be loaded.
       }
-    };
+    }
 
-    void checkRuns();
-    const timer = window.setInterval(checkRuns, LIST_POLL_MS);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [armed]);
+    void loadLatestResult();
+    return () => controller.abort();
+  }, [projectQuery, refreshRunIndex]);
 
   useEffect(() => {
-    if (!runId || runFinished || runError) return;
+    if (!runId || runFinished) return;
     let cancelled = false;
+    let hasState = false;
+    let finished = false;
+    let timer: number;
 
     const poll = async () => {
       try {
-        const response = await fetch(`/api/run/${runId}`, { cache: "no-store" });
-        if (!response.ok) throw new Error(`อ่านสถานะไม่ได้ (HTTP ${response.status})`);
-        const data: RunSnapshot = await response.json();
-        if (cancelled) return;
+        const response = await fetch(`/api/run/${runId}?${projectQuery}`, { cache: "no-store" });
+        if (response.status === 404 && !hasState && Date.now() - progress.current.at < STARTUP_GRACE_MS) return;
+        if (!response.ok) throw new Error(`อ่านสถานะรอบงานไม่ได้ (HTTP ${response.status})`);
+        const data = (await response.json()) as RunSnapshot;
+        if (cancelled || followedId.current !== runId) return;
+        hasState ||= !!data.state;
+        finished = data.state?.finished === true;
 
-        const signature = `${data.state?.stages.length ?? -1}:${data.state?.active?.map((item) => item.name).join(",") ?? ""}`;
-        if (signature !== progress.current.signature) {
-          progress.current = { signature, at: Date.now() };
-        }
+        const signature = `${data.state?.stages.length ?? -1}:${data.state ? activeOf(data.state).map((item) => item.name).join(",") : ""}`;
+        if (signature !== progress.current.signature) progress.current = { signature, at: Date.now() };
         setRun(data);
 
-        if (data.state?.error) {
-          setRunError(data.state.error);
-        } else if (data.state?.awaitingApproval) {
-          if (Date.now() - (data.updatedAt ?? 0) > HEARTBEAT_STALL_MS) {
-            setRunError(`ไม่มี heartbeat จากตัวรออนุมัติเกิน ${HEARTBEAT_STALL_MS / 1000} วินาที เซสชัน Claude Code ที่รออยู่อาจหยุดไปแล้ว การกดอนุมัติจะไม่มีผล`);
-          }
-        } else if (!data.state?.finished && Date.now() - progress.current.at > STALL_MS) {
-          setRunError(`ไม่มีการอัปเดตสถานะนานเกิน ${STALL_MS / 60_000} นาที เซสชัน Claude Code อาจหยุดไปแล้ว`);
+        let issue = data.state?.error ?? null;
+        if (!issue && data.state?.awaitingApproval && Date.now() - (data.updatedAt ?? 0) > HEARTBEAT_STALL_MS) {
+          issue = `ไม่มี heartbeat จากรอบที่รออนุมัติเกิน ${HEARTBEAT_STALL_MS / 1000} วินาที`;
+        } else if (!issue && !data.state?.finished && !data.state?.awaitingApproval && Date.now() - progress.current.at > STALL_MS) {
+          issue = `ไม่มีการอัปเดตสถานะนานเกิน ${STALL_MS / 60_000} นาที`;
         }
+        setRunError(issue);
+        if (finished) void refreshRunIndex();
       } catch (error) {
-        if (!cancelled) setRunError(error instanceof Error ? error.message : String(error));
+        if (!cancelled && followedId.current === runId) {
+          setRunError(error instanceof Error ? error.message : String(error));
+        }
+      } finally {
+        if (!cancelled && !finished) timer = window.setTimeout(poll, RUN_POLL_MS);
       }
     };
 
     void poll();
-    const timer = window.setInterval(poll, RUN_POLL_MS);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
     };
-  }, [runId, runFinished, runError]);
+  }, [projectQuery, refreshRunIndex, runId, runFinished]);
+
+  function viewRun(id: string) {
+    requestedRun.current = true;
+    followedId.current = id;
+    progress.current = { signature: "", at: Date.now() };
+    setStartError(null);
+    setRunError(null);
+    setDecisionError(null);
+    setOutputMessage(null);
+    setRun({ runId: id, state: null });
+  }
+
+  async function followRun() {
+    if (starting) return;
+    requestedRun.current = true;
+    setStarting(true);
+    setStartError(null);
+    setRunError(null);
+    setDecisionError(null);
+    try {
+      const response = await fetch(`/api/projects/${projectId}/runs`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const data = (await response.json().catch(() => null)) as { runId?: string; error?: string } | null;
+      if (!response.ok || !data?.runId) {
+        throw new Error(data?.error ?? `เริ่มรอบงานไม่ได้ (HTTP ${response.status})`);
+      }
+
+      viewRun(data.runId);
+      void refreshRunIndex();
+    } catch (error) {
+      setStartError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  function stopFollowing() {
+    followedId.current = undefined;
+    setRun(null);
+    setRunError(null);
+    setDecisionError(null);
+    setOutputMessage(null);
+    void refreshRunIndex();
+  }
+
+  async function saveBaOutput(event: MouseEvent<HTMLAnchorElement>) {
+    const output = baOutput;
+    const picker = (window as Window & { showSaveFilePicker?: SaveMarkdownPicker }).showSaveFilePicker;
+    if (!output || typeof picker !== "function") return;
+
+    event.preventDefault();
+    if (savingOutput) return;
+    setSavingOutput(true);
+    setOutputMessage(null);
+    try {
+      let file: FileSystemFileHandle;
+      try {
+        file = await picker.call(window, {
+          suggestedName: output.file,
+          startIn: "downloads",
+          types: [{ description: "Markdown", accept: { "text/markdown": [".md"] } }],
+        });
+      } catch (error) {
+        if (!(error instanceof DOMException) || error.name !== "AbortError") throw error;
+        if (!error.message.includes("Intercepted by Page.setInterceptFileChooserDialog")) return;
+
+        const response = await fetch(output.downloadUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        });
+        const saved = await response.json() as { file?: string; error?: string };
+        if (!response.ok || !saved.file) throw new Error(saved.error ?? `HTTP ${response.status}`);
+        setOutputMessage({ text: `บันทึก ${saved.file} ในโฟลเดอร์ Downloads แล้ว` });
+        return;
+      }
+      const response = await fetch(output.downloadUrl, { cache: "no-store" });
+      if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
+      await response.body.pipeTo(await file.createWritable());
+      setOutputMessage({ text: `บันทึก ${file.name} แล้ว` });
+    } catch (error) {
+      setOutputMessage({
+        text: `บันทึกไฟล์ไม่ได้ ${error instanceof Error ? error.message : String(error)}`,
+        error: true,
+      });
+    } finally {
+      setSavingOutput(false);
+    }
+  }
 
   async function decide(decision: "approve" | "reject") {
-    if (!runId) return;
+    if (!runId || !awaiting) return;
     setDeciding(true);
+    setDecisionError(null);
     try {
-      const response = await fetch(`/api/run/${runId}/approval`, {
+      const response = await fetch(`/api/run/${runId}/approval?${projectQuery}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ decision }),
@@ -298,196 +292,117 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
         const data = await response.json().catch(() => ({}));
         throw new Error(data.error ?? `ส่งการตัดสินใจไม่สำเร็จ (HTTP ${response.status})`);
       }
-      progress.current = { signature: "", at: Date.now() };
+      if (followedId.current === runId) progress.current = { signature: "", at: Date.now() };
     } catch (error) {
-      setRunError(error instanceof Error ? error.message : String(error));
+      if (followedId.current === runId) setDecisionError(error instanceof Error ? error.message : String(error));
     } finally {
       setDeciding(false);
     }
   }
 
-  function addAgent() {
-    const template = spareAgents[spareIndex.current % spareAgents.length];
-    spareIndex.current += 1;
-    if (!template) return;
-
-    const agent: Agent = {
-      id: `${template.name.toLowerCase()}-${spareIndex.current}`,
-      name: spareIndex.current > spareAgents.length ? `${template.name} ${spareIndex.current}` : template.name,
-      role: template.role,
-      status: "idle",
-      task: "พร้อมรับงาน",
-      color: template.color,
+  const activeStages = runState ? activeOf(runState) : [];
+  const recordedStages = runState?.stages ?? [];
+  const reportedRoles = new Set([...recordedStages, ...activeStages].map((stage) => stage.role));
+  const officeAgents = (team ?? []).map((member) => {
+    const agent = toAgent(member);
+    return {
+      ...(runState ? applyRun(agent, runState) : agent),
+      model: member.model,
+      enabled: member.enabled,
+      reported: reportedRoles.has(member.role),
     };
-    setAgents((current) => [...current, agent]);
-    setActivities((current) => [
-      {
-        id: nextActivityId.current++,
-        agent: "System",
-        message: `เพิ่ม ${agent.name} เข้าสู่ทีมแล้ว`,
-        time: nowClock(),
-        tone: "success" as Activity["tone"],
-      },
-      ...current,
-    ].slice(0, 12));
-  }
-
-  function removeAgent(id: string) {
-    const agent = agents.find((item) => item.id === id);
-    if (!agent || ROLES.includes(agent.role)) return;
-    setAgents((current) => current.filter((item) => item.id !== id));
-    setActivities((current) => [
-      {
-        id: nextActivityId.current++,
-        agent: "System",
-        message: `นำ ${agent.name} ออกจากทีมแล้ว`,
-        time: nowClock(),
-        tone: "info" as Activity["tone"],
-      },
-      ...current,
-    ].slice(0, 12));
-  }
-
-  function startFollowing() {
-    followLatest.current = true;
-    dismissedId.current = undefined;
-    setArmed(true);
-  }
-
-  function stopFollowing() {
-    dismissedId.current = runId;
-    setArmed(false);
-    setRun(null);
-    setRunError(null);
-  }
-
-  function approveWorkflow() {
-    setApproved(true);
-    setAgents((current) =>
-      current.map((agent) =>
-        agent.id === "relay"
-          ? { ...agent, status: "working", task: "กำลังส่งต่องาน" }
-          : agent,
-      ),
-    );
-    setActivities((current) => [
-      {
-        id: nextActivityId.current++,
-        agent: "Human",
-        message: "อนุมัติ workflow แล้ว — ยังเป็นการจำลอง ไม่ได้ส่งงานจริง",
-        time: nowClock(),
-        tone: "success" as Activity["tone"],
-      },
-      ...current,
-    ].slice(0, 12));
-  }
-
-  function resetDemo() {
-    dismissedId.current = runId;
-    followLatest.current = false;
-    setArmed(false);
-    setAgents(team.length > 0 ? team.map(toAgent) : mockAgents);
-    setActivities(initialActivities);
-    setRunning(false);
-    setApproved(false);
-    setRun(null);
-    setRunError(null);
-    tick.current = 0;
-    spareIndex.current = 0;
-  }
-
-  const officeLabel = run
-    ? runError
-      ? "● Stopped"
-      : runFinished
-        ? "● Finished"
-        : awaiting
-          ? "● Waiting for approval"
-          : "● Running"
-    : running
-      ? "● Mock Live"
-      : "● Paused";
-
-
-  const officeTone = run ? (runError ? "stopped" : runFinished ? "finished" : awaiting ? "waiting" : "running") : running ? "running" : "paused";
-  const taskTotal = tasks.todo.length + tasks.inProgress.length + tasks.done.length + tasks.doneMore;
-  const roster = ROLES.map((role) => ({ role, agent: liveAgents.find((item) => item.role === role) }));
-  const extras = liveAgents.filter((item) => !ROLES.includes(item.role));
-  const enabledCount = liveAgents.filter((item) => ROLES.includes(item.role)).length;
+  });
+  const enabledAgents = officeAgents.filter((agent) => agent.enabled);
+  const feed = runState ? runActivities(runState) : [];
+  const steps = runState ? liveWorkflow(runState) : [];
+  const workingCount = new Set(activeStages.map((stage) => stage.role)).size;
+  const completedCount = recordedStages.filter((stage) => stage.status === "completed").length;
+  const usage = run?.usage;
+  const tokens = usage && (
+    usage.totalInputTokens + usage.totalOutputTokens + usage.totalCacheReadInputTokens + usage.totalCacheCreationInputTokens
+  );
+  const runFailed = !!runState?.error || runState?.result?.passed === false;
+  const runTone = starting ? "paused" : startError || runError || runFailed ? "stopped" : runFinished ? "finished" : awaiting ? "waiting" : runState ? "running" : "paused";
+  const runLabel = {
+    stopped: runFailed ? "Run failed" : startError ? "Could not start" : "Run status unavailable",
+    finished: "Finished",
+    waiting: "Waiting for approval",
+    running: "Running",
+    paused: starting || runId ? "Starting run" : "Not following",
+  }[runTone];
+  const teamMessage = teamError ?? (team ? "ยังไม่มี Agent ที่เปิดใช้งาน" : "กำลังโหลดการตั้งค่าทีม...");
 
   return (
     <div className="desktop">
-      <TopBar active="dashboard" showDashboard>
-        <Link href="/" className="project-select" title="กลับไปหน้ารวมโปรเจกต์">▣ Project: {project.name} ⌄</Link>
-        <button type="button" className="new-agent" onClick={addAgent}>+ New Agent</button>
+      <TopBar active="dashboard" projectView>
+        <Link href="/" className="project-select" title="กลับไปหน้ารวมโปรเจกต์">▣ Project: {project.name}</Link>
       </TopBar>
 
       <div className="dashboard">
         <aside className="col-left">
-          <Panel icon="♙" title={`TEAM STATUS (${liveAgents.length})`}>
-            {teamError && <div className="run-error">{teamError}</div>}
+          <Panel icon="♙" title={team ? `TEAM (${enabledAgents.length})` : "TEAM"}>
             <div className="team-list">
-              {liveAgents.map((agent) => {
-                const model = modelForRole(agent.role);
-                return (
-                  <div className="agent-row" key={agent.id}>
-                    <PixelFace role={agent.role} color={agent.color} />
-                    <div className="agent-copy">
-                      <div className="agent-name">
-                        <span className="dot" style={{ background: agent.status === "working" ? "#4ade80" : agent.status === "error" ? "#fb7185" : "#fbbf24" }} />
-                        {agent.role}
-                      </div>
-                      <div className="agent-role">
-                        {agent.name}
-                        {model && <span className="agent-model"> · {model}</span>}
-                      </div>
+              {enabledAgents.length === 0 && <p className="office-note">{teamMessage}</p>}
+              {enabledAgents.map((agent) => (
+                <div className="agent-row" key={agent.id}>
+                  <PixelFace role={agent.role} color={agent.color} />
+                  <div className="agent-copy">
+                    <div className="agent-name">{agent.role}</div>
+                    <div className="agent-role">
+                      {agent.name}
+                      <span className="agent-model"> · {agent.model}</span>
                     </div>
-                    <span className={`status ${agent.status}`}>{statusLabel[agent.status]}</span>
-                    {!ROLES.includes(agent.role) && (
-                      <button
-                        type="button"
-                        className="remove-agent"
-                        onClick={() => removeAgent(agent.id)}
-                        aria-label={`ลบ ${agent.name}`}
-                        title={`ลบ ${agent.name} ออกจากทีม`}
-                      >
-                        ✕
-                      </button>
-                    )}
                   </div>
-                );
-              })}
-            </div>
-          </Panel>
-
-          <Panel icon="⑂" title="WORKFLOW">
-            <div className="mini-workflow">
-              {steps.map((step) => (
-                <div className="mini-step" key={step.name}>
-                  <span
-                    className={`check ${
-                      "failed" in step && step.failed ? "failed" : step.done ? "done" : step.active ? "active" : ""
-                    }`}
-                  >
-                    {"failed" in step && step.failed ? "✕" : step.done ? "✓" : step.active ? "●" : ""}
-                  </span>
-                  <span>{step.name}</span>
+                  {agent.reported && <span className={`status ${agent.status}`}>{STATUS_LABEL[agent.status]}</span>}
                 </div>
               ))}
             </div>
           </Panel>
 
-          <Panel icon="◉" title="LIVE RUN">
-            <div className="live-run">
-              <span className="dot" style={{ background: run ? "#4ade80" : "#fbbf24" }} />
-              <div>
-                <div>Project: {project.name}</div>
-                <div className="muted">{run ? `Run ID: ${run.runId}` : "ยังไม่มีรอบที่กำลังรัน (mock)"}</div>
+          <Panel icon="⑂" title="WORKFLOW">
+            {steps.length > 0 ? (
+              <div className="mini-workflow">
+                {steps.map((step, index) => (
+                  <div className="mini-step" key={`${step.name}-${index}`}>
+                    <span className={`check ${step.failed ? "failed" : step.done ? "done" : step.active ? "active" : ""}`}>
+                      {step.failed ? "✕" : step.done ? "✓" : step.active ? "●" : ""}
+                    </span>
+                    <span>{step.name}</span>
+                  </div>
+                ))}
               </div>
-            </div>
+            ) : (
+              <p className="office-note">ยังไม่มีขั้นตอนของรอบที่เปิดอยู่</p>
+            )}
           </Panel>
 
-          <PixelCorner />
+          <Panel icon="▷" title="Run History">
+            {indexError && <p className="office-note" role="alert">โหลดประวัติรอบงานไม่ได้</p>}
+            {runIndex?.runs.length ? (
+              <ul className="run-history">
+                {runIndex.runs.map((entry) => (
+                  <li key={entry.runId}>
+                    <button
+                      type="button"
+                      className="run-history-entry"
+                      title={entry.runId}
+                      aria-current={entry.runId === runId ? "true" : undefined}
+                      disabled={starting}
+                      onClick={() => viewRun(entry.runId)}
+                    >
+                      <span>
+                        {entry.stage ?? "Run"}
+                        <time dateTime={new Date(entry.updatedAt).toISOString()}>{runClock.format(entry.updatedAt)}</time>
+                      </span>
+                      <span className="run-history-status">{entry.status ?? "—"}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : !indexError && (
+              <p className="office-note">{runIndex ? "ยังไม่มีรอบงาน" : "กำลังโหลดประวัติ…"}</p>
+            )}
+          </Panel>
         </aside>
 
         <main className="col-main">
@@ -495,132 +410,119 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
             <span className="project-icon" aria-hidden="true">▣</span>
             <div className="project-title">
               <h1>Project: {project.name}</h1>
-              <p>{project.description}</p>
+              {project.description && <p>{project.description}</p>}
             </div>
             <div className="project-chips">
-              <div className="info-chip"><i>▤</i><span>REQUIREMENT<b>{requirements.length} items</b></span></div>
-              <div className="info-chip"><i>▦</i><span>TASKS<b>{taskTotal}</b></span></div>
-              <div className="info-chip"><i>▷</i><span>RUN ID<b>{run?.runId ?? "—"}</b></span></div>
-              <span className="demo-tag" title="แผงที่ไม่ได้ต่อกับ run จริงใช้ข้อมูลตัวอย่าง">SAMPLE DATA</span>
-              <span className={`run-badge ${officeTone}`}>{officeLabel.replace("● ", "").toUpperCase()}</span>
+              {requirement?.exists && (
+                <div className="info-chip"><i>▤</i><span>REQUIREMENT<b>{requirement.file}</b></span></div>
+              )}
+              {runId && <div className="info-chip"><i>▷</i><span>RUN ID<b>{runId}</b></span></div>}
             </div>
-          </section>
-
-          <section className="preset-bar">
-            <strong>Workflow Preset</strong>
-            <select className="select" value={preset} onChange={(event) => setPreset(event.target.value)} aria-label="Workflow preset">
-              {PRESETS.map((item) => (
-                <option key={item}>{item}</option>
-              ))}
-            </select>
-            <span className="chip green solid">{enabledCount} / {ROLES.length} Agents</span>
-            <button type="button" className="mini-btn cyan" onClick={() => setTeamModal(true)}>♙ Configure Team</button>
-            <button type="button" className="mini-btn">⑂ Workflow</button>
           </section>
 
           <section className="panel office-window">
             <header className="panel-head">
-              <span className="panel-icon">▦</span>
+              <span className="panel-icon" aria-hidden="true">▦</span>
               <h2>Virtual Office — Floor 1</h2>
-              <span className={`live ${officeTone}`}>{officeLabel}</span>
-              <div className="panel-right office-tools">
-                <button type="button" className="mini-btn">✉ Agent Chat</button>
-                <button type="button" className="mini-btn">▣ Inbox ({awaiting ? 1 : 0})</button>
+              <div className="panel-right">
+                <button type="button" className="mini-btn cyan" onClick={() => setTeamModal(true)}>♙ Configure Team</button>
               </div>
             </header>
-            <div className="office-floor">
-              {roster.map(({ role, agent }) => {
-                const skipped = isSkipped(agent);
-                const status = agent?.status ?? "idle";
-                const color = agent?.color ?? "#64748b";
-                const model = agent ? modelForRole(agent.role) : undefined;
-                return (
-                  <article
-                    className={`desk ${skipped ? "skipped" : status}`}
-                    key={role}
-                    style={{ "--agent-color": color } as CSSProperties}
-                    title={agent?.task}
-                  >
-                    <div className="desk-head">
-                      <span className="dot" style={{ background: skipped ? "#475569" : status === "working" ? "#4ade80" : color }} />
-                      {role}
-                      {model && !skipped && <span className="desk-model">{model}</span>}
-                    </div>
-                    <PixelDesk role={role} color={color} status={status} skipped={skipped} />
-                    <span className={`desk-status ${skipped ? "skipped" : status}`}>
-                      {skipped ? "SKIPPED" : statusLabel[status].toUpperCase()}
-                    </span>
-                  </article>
-                );
-              })}
-              {extras.map((agent) => (
-                <article
-                  className={`desk ${agent.status}`}
-                  key={agent.id}
-                  style={{ "--agent-color": agent.color } as CSSProperties}
-                  title={agent.task}
-                >
-                  <div className="desk-head">
-                    <span className="dot" style={{ background: agent.color }} />
-                    {agent.name} · {agent.role}
-                    <button
-                      type="button"
-                      className="remove-agent"
-                      onClick={() => removeAgent(agent.id)}
-                      aria-label={`ลบ ${agent.name}`}
-                      title={`ลบ ${agent.name} ออกจากทีม`}
+            {officeAgents.length > 0 && (
+              <div className="office-floor">
+                {officeAgents.map((agent) => {
+                  const disabled = !agent.enabled && agent.status !== "working";
+                  const appearance = disabled ? "skipped" : agent.status;
+                  const color = disabled ? "#8295a9" : agent.color;
+                  const label = disabled ? "Disabled" : agent.reported ? STATUS_LABEL[agent.status] : agent.name;
+                  return (
+                    <article
+                      className={`desk ${appearance}`}
+                      key={agent.id}
+                      style={{ "--agent-color": color } as CSSProperties}
+                      title={disabled ? `${agent.name} (Disabled)` : agent.task || agent.name}
                     >
-                      ✕
-                    </button>
-                  </div>
-                  <PixelDesk role={agent.role} color={agent.color} status={agent.status} skipped={false} />
-                  <span className={`desk-status ${agent.status}`}>{statusLabel[agent.status].toUpperCase()}</span>
-                </article>
-              ))}
-            </div>
-            {awaiting && run?.review && (
+                      <div className="desk-head">
+                        <span className="dot" style={{ background: agent.status === "working" ? "#4ade80" : color }} />
+                        {agent.role}
+                        <span className="desk-model">{agent.model}</span>
+                      </div>
+                      <PixelDesk role={agent.role} color={color} status={agent.status} skipped={disabled} />
+                      <span className={`desk-status ${appearance}`}>{label}</span>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+            {awaiting && run?.review && (run.review.architecture || run.review.openapi) && (
               <div className="approval-card">
-                <div className="approval-title">⏸ Claude Code หยุดรออยู่ — ตรวจ Architecture ก่อนอนุมัติให้เขียนโค้ด</div>
-                <pre>{run.review.architecture}</pre>
-                <pre>{run.review.openapi}</pre>
+                <div className="approval-title">ตรวจ Architecture ก่อนอนุมัติให้เขียนโค้ด</div>
+                {run.review.architecture && <pre>{run.review.architecture}</pre>}
+                {run.review.openapi && <pre>{run.review.openapi}</pre>}
               </div>
             )}
             <div className="office-actions">
               <button
                 type="button"
-                className={!run && !armed ? "primary" : undefined}
-                onClick={armed ? stopFollowing : startFollowing}
+                className={following ? undefined : "primary"}
+                onClick={following ? stopFollowing : () => void followRun()}
+                disabled={starting}
               >
-                {armed ? "Stop Following" : "Follow Run"}
+                {following ? "Stop Following" : starting ? "Starting..." : runFinished ? "Start New Run" : "Follow Run"}
               </button>
-              <button type="button" className="primary" onClick={() => setRunning((value) => !value)} disabled={!!run}>
-                {running ? "Ⅱ Pause All" : "▶ Resume All"}
-              </button>
-              <button
-                type="button"
-                className={awaiting ? "approve" : "approve-idle"}
-                onClick={run ? () => void decide("approve") : approveWorkflow}
-                disabled={run ? !awaiting || deciding : approved}
-              >
-                {!run && approved ? "✓ Approved" : "✓ Approve"}
-              </button>
-              <button
-                type="button"
-                className={awaiting ? "reject" : "reject-idle"}
-                onClick={() => void decide("reject")}
-                disabled={!run || !awaiting || deciding}
-              >
-                ✕ Reject
-              </button>
-              <button type="button" onClick={resetDemo}>⟳ Reset</button>
+              {awaiting && (
+                <>
+                  <button type="button" className="approve" onClick={() => void decide("approve")} disabled={deciding}>✓ Approve</button>
+                  <button type="button" className="reject" onClick={() => void decide("reject")} disabled={deciding}>✕ Reject</button>
+                </>
+              )}
+              <span role="status" className={`run-badge ${runTone}`}>{runLabel}</span>
             </div>
+            {!run && (
+              <p className="office-note">Follow Run จะเริ่มรอบจาก requirement.md หรือติดตามรอบของโปรเจกต์นี้ที่กำลังทำงานอยู่</p>
+            )}
+            {startError && <p className="run-error" role="alert">{startError}</p>}
+            {runError && <p className="run-error" role="alert">{runError}</p>}
+            {decisionError && <p className="run-error" role="alert">{decisionError}</p>}
           </section>
 
-          <div className="row-2">
-            <RequirementsPanel />
-            <Panel icon="▤" title="Live Feed" right={<span className="muted">{run ? `Run: ${run.runId}` : "Run: — (mock)"}</span>}>
+          <Panel icon="▤" title="Artifacts">
+            {baOutput ? (
+              <>
+                <div className="ba-output">
+                  <div>
+                    <div className="ba-output-file">{baOutput.file}</div>
+                    <small className="artifact-run" title={baOutput.runId}>
+                      {baOutput.runId === runId ? "BA Output ของรอบที่เปิดอยู่" : "BA Output ล่าสุด"}
+                    </small>
+                  </div>
+                  <div className="ba-output-actions">
+                    <a className="mini-btn cyan" href={baOutput.url} target="_blank" rel="noreferrer">Open Markdown</a>
+                    <a
+                      className="mini-btn"
+                      href={baOutput.downloadUrl}
+                      download={baOutput.file}
+                      onClick={(event) => void saveBaOutput(event)}
+                      aria-disabled={savingOutput}
+                    >
+                      {savingOutput ? "Saving..." : "Download"}
+                    </a>
+                  </div>
+                </div>
+                {outputMessage && (
+                  <p className={outputMessage.error ? "run-error" : "office-note"} role={outputMessage.error ? "alert" : "status"}>
+                    {outputMessage.text}
+                  </p>
+                )}
+              </>
+            ) : (
+              <p className="office-note">{runIndex ? "ยังไม่มีไฟล์ผลลัพธ์จาก BA" : indexError ? "โหลดไฟล์ผลลัพธ์ไม่ได้" : "กำลังโหลดไฟล์ผลลัพธ์…"}</p>
+            )}
+          </Panel>
+
+          <Panel icon="▤" title="Live Feed">
+            {feed.length > 0 ? (
               <div className="feed">
-                {feed.length === 0 && <div className="feed-empty">กำลังรอสถานะแรกจาก Claude Code...</div>}
                 {feed.map((activity) => (
                   <div className="feed-row" key={activity.id}>
                     <span className={`feed-dot ${activity.tone}`} />
@@ -630,68 +532,33 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
                   </div>
                 ))}
               </div>
-            </Panel>
-          </div>
-
-          <div className="row-3">
-            <ArtifactsPanel />
-            <TaskBoardPanel />
-          </div>
+            ) : (
+              <p className="office-note">ยังไม่มีเหตุการณ์ของรอบที่เปิดอยู่</p>
+            )}
+          </Panel>
         </main>
 
         <aside className="col-stats">
-          <Panel icon="▥" title="STATS">
-            <div className="stat-grid">
-              <div className="stat-card blue">
-                <div className="stat-icon">♙</div>
-                <div>
-                  <div className="stat-label">Total Agents</div>
-                  <div className="stat-value">{stats.total}</div>
+          <ProjectOverviewPanel project={project} requirement={requirement} baDocument={runIndex?.projectBaDocument} />
+          <RequirementIntakePanel projectId={project.id} requirement={requirement} loadError={requirementError} onSaved={setRequirement} />
+          {runState && (
+            <Panel icon="▥" title="RUN STATS">
+              <div className="stat-grid">
+                <div className="stat-card green">
+                  <div><div className="stat-label">Working</div><div className="stat-value">{workingCount}</div></div>
                 </div>
-              </div>
-              <div className="stat-card green">
-                <div className="stat-icon">⚡</div>
-                <div>
-                  <div className="stat-label">Working</div>
-                  <div className="stat-value">{stats.working}</div>
+                <div className="stat-card blue">
+                  <div><div className="stat-label">Completed Steps</div><div className="stat-value">{completedCount}</div></div>
                 </div>
+                {tokens != null && (
+                  <div className="stat-card purple">
+                    <div><div className="stat-label">Tokens Used</div><div className="stat-value small">{tokens.toLocaleString()}</div></div>
+                  </div>
+                )}
               </div>
-              <div className="stat-card amber">
-                <div className="stat-icon">◷</div>
-                <div>
-                  <div className="stat-label">Idle</div>
-                  <div className="stat-value">{stats.idle}</div>
-                </div>
-              </div>
-              <div className="stat-card purple">
-                <div className="stat-icon">▥</div>
-                <div>
-                  <div className="stat-label">Tokens Used</div>
-                  <div className="stat-value small">{stats.tokens === null ? "—" : stats.tokens.toLocaleString()}</div>
-                </div>
-              </div>
-            </div>
-            <div className="mock-box">
-              <strong>{run ? "Real Run" : "Demo Mode"}</strong>
-              <p>
-                {run
-                  ? "สถานะมาจากรอบที่ Claude Code กำลังรัน (ไฟล์ .agent-office/state.json)"
-                  : "หน้านี้อ่านสถานะอย่างเดียว ไม่ได้รันหรือสั่ง agent เอง — กด Follow Run เมื่อไหร่ถึงเริ่มตามรอบที่กำลังรัน"}
-              </p>
-              {stats.cost !== null && <p>ค่าใช้จ่ายจริง: ${stats.cost.toFixed(4)}</p>}
-              {runError && <pre className="run-error">{runError}</pre>}
-            </div>
-          </Panel>
-          <ProjectOverviewPanel project={project} requirement={requirement} />
-          <RequirementIntakePanel projectId={project.id} requirement={requirement} onSaved={setRequirement} />
-        </aside>
-
-        <aside className="col-features">
-          <VersionControlPanel />
-          <AgentChatPanel />
-          <KnowledgePanel />
-          <TestLoopPanel />
-          <GitPanel />
+              {usage?.totalCostUsd != null && <p className="office-note">ค่าใช้จ่ายจริง {"$" + usage.totalCostUsd.toFixed(4)}</p>}
+            </Panel>
+          )}
         </aside>
       </div>
 

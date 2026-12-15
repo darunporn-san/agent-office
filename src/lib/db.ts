@@ -21,6 +21,12 @@ CREATE TABLE IF NOT EXISTS projects (
   created_at  INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_projects_status ON projects (status);
+CREATE TABLE IF NOT EXISTS project_run_launches (
+  project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+  run_id TEXT NOT NULL,
+  pid INTEGER,
+  started_at INTEGER NOT NULL
+);
 `;
 
 const ADDED_COLUMNS: Array<[string, string]> = [
@@ -29,6 +35,7 @@ const ADDED_COLUMNS: Array<[string, string]> = [
   ["branch", "TEXT"],
   ["requirement_file", "TEXT"],
   ["team", "TEXT NOT NULL DEFAULT '{}'"],
+  ["ba_model", "TEXT NOT NULL DEFAULT 'haiku'"],
 ];
 
 function migrate(db: DatabaseSync) {
@@ -42,6 +49,7 @@ function migrate(db: DatabaseSync) {
 }
 
 const globalForDb = globalThis as unknown as { __agentOfficeDb?: DatabaseSync };
+let schemaReady = false;
 
 export function getDb(): DatabaseSync {
   if (!globalForDb.__agentOfficeDb) {
@@ -50,9 +58,14 @@ export function getDb(): DatabaseSync {
     const db = new DatabaseSync(file);
     db.exec("PRAGMA journal_mode = WAL;");
     db.exec("PRAGMA foreign_keys = ON;");
-    db.exec(SCHEMA);
-    migrate(db);
     globalForDb.__agentOfficeDb = db;
   }
-  return globalForDb.__agentOfficeDb;
+  const db = globalForDb.__agentOfficeDb;
+  if (!schemaReady) {
+    db.exec("PRAGMA busy_timeout = 3000;");
+    db.exec(SCHEMA);
+    migrate(db);
+    schemaReady = true;
+  }
+  return db;
 }

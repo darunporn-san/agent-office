@@ -4,3 +4,4 @@ next-env.d.ts
 orchestrator/dist/
 *.tsbuildinfo
 /data/
+/.env.local

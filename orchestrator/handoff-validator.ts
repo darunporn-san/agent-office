@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { Handoff, RoleKey } from "./types.ts";
 
-type Schema = {
+export type Schema = {
   type?: string | string[];
   required?: string[];
   properties?: Record<string, Schema>;

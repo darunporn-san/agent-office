@@ -1,3 +1,5 @@
+import type { BaModel } from "../src/config/agents.ts";
+
 export const ROLE_KEYS = [
   "ba",
   "sa",
@@ -100,6 +102,7 @@ export interface AgentRunResult {
   startedAt: string;
   finishedAt: string;
   error?: string;
+  retryable?: boolean;
 }
 
 export interface WorkflowStage {
@@ -114,7 +117,9 @@ export interface WorkflowStage {
 export interface WorkflowOptions {
   runId: string;
   requirementPath: string;
+  projectDir?: string;
   roles: RoleKey[];
+  baModel?: BaModel;
   force?: boolean;
   fromStage?: string;
   /** หยุดหลัง stage นี้ (ไม่รัน stage ถัดไป) เช่น "sa" */

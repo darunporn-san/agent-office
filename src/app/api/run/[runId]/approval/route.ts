@@ -1,5 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { NextResponse } from "next/server";
+import { runMatchesProject } from "@/lib/project-runs";
+import { getProject } from "@/lib/projects-repo";
 import { RUN_ID_PATTERN, approvalFile, isJsonRequest, stateFile } from "@/lib/runner";
 
 export const runtime = "nodejs";
@@ -20,9 +22,18 @@ export async function POST(request: Request, { params }: { params: Promise<{ run
     return NextResponse.json({ error: "decision ต้องเป็น approve หรือ reject" }, { status: 400 });
   }
 
+  const projectId = new URL(request.url).searchParams.get("projectId");
+  const project = projectId === null ? null : getProject(projectId);
+  if (projectId !== null && !project) {
+    return NextResponse.json({ error: "project not found" }, { status: 404 });
+  }
+
   let awaiting = false;
   try {
     const state = JSON.parse(await readFile(stateFile(runId), "utf8"));
+    if (project && !(await runMatchesProject(runId, state, project))) {
+      return NextResponse.json({ error: "run not found in this project" }, { status: 404 });
+    }
     awaiting = state.awaitingApproval === true && state.finished !== true;
   } catch {
     awaiting = false;

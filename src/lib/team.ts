@@ -1,4 +1,4 @@
-import { agents as MODEL_MAP } from "@/config/agents";
+import { agents as MODEL_MAP, BA_MODELS, type BaModel } from "@/config/agents";
 import type { TeamRole } from "@/data/projects";
 
 export const TEAM = [
@@ -29,10 +29,10 @@ export function normalizeTeamEnabled(raw: unknown): TeamEnabled {
   return base;
 }
 
-export function teamRoles(enabled: TeamEnabled): TeamRole[] {
+export function teamRoles(enabled: TeamEnabled, baModel: BaModel): TeamRole[] {
   return TEAM.map((member) => ({
     ...member,
-    model: MODEL_MAP[member.key],
+    model: member.key === "ba" && baModel !== MODEL_MAP.ba ? BA_MODELS[baModel] : MODEL_MAP[member.key],
     enabled: enabled[member.key] ?? true,
   }));
 }

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import path from "node:path";
+import { BA_MODELS, isBaModel } from "../src/config/agents.ts";
 import { runWorkflow, type Logger } from "./workflow-engine.ts";
 import { EXECUTABLE_ROLES, parseRoleList } from "./config.ts";
 import type { WorkflowOptions } from "./types.ts";
@@ -9,7 +10,9 @@ const USAGE = `usage: npm run agent:run -- --run <runId> [options]
 options:
   --run <id>                  run id (a-z0-9 และขีดกลาง, 3-41 ตัว) [required]
   --requirement <path>        ไฟล์ requirement (.md) [default: ../shopping-cart-requirement.md]
+  --project-dir <path>        โฟลเดอร์โปรเจกต์สำหรับบันทึกผลส่งมอบเมื่อรอบสำเร็จ
   --agents <list>             role ที่จะรัน คั่นด้วย comma [default: ${EXECUTABLE_ROLES.join(",")}]
+  --ba-model <model>          โมเดลสำหรับ BA: ${Object.keys(BA_MODELS).join(", ")} [default: haiku]
   --from <stage>              เริ่มตั้งแต่ stage นี้ (ba,sa,backend,frontend,review,test)
   --stop-after <stage>        หยุดหลัง stage นี้ ไม่รัน stage ถัดไป เช่น ba หรือ sa
   --previous-requirement <p>  requirements เวอร์ชันก่อน สำหรับ BA delta analysis
@@ -63,10 +66,20 @@ async function main() {
     [...EXECUTABLE_ROLES],
   );
 
+  if (args["ba-provider"] !== undefined) {
+    throw new Error("ใช้ --ba-model เพื่อเลือกโมเดลสำหรับ BA");
+  }
+  const baModel = args["ba-model"];
+  if (baModel !== undefined && !isBaModel(baModel)) {
+    throw new Error(`--ba-model ต้องเป็น ${Object.keys(BA_MODELS).join(", ")}`);
+  }
+
   const options: WorkflowOptions = {
     runId,
     requirementPath,
+    projectDir: typeof args["project-dir"] === "string" ? args["project-dir"] : undefined,
     roles,
+    baModel,
     force: args.force === true,
     fromStage: typeof args.from === "string" ? args.from : undefined,
     stopAfter: typeof args["stop-after"] === "string" ? args["stop-after"] : undefined,

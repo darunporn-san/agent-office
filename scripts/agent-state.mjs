@@ -75,7 +75,7 @@ switch (command) {
     save({
       mode: "claude-code",
       startedAt: new Date().toISOString(),
-      requirementPath: args[0] ?? null,
+      requirementPath: args[0] ? path.resolve(args[0]) : null,
       finished: false,
       awaitingApproval: false,
       active: [],

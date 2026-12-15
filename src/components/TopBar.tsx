@@ -16,11 +16,11 @@ const nowClock = () => new Date().toLocaleTimeString("th-TH", { hour12: false })
 
 export function TopBar({
   active,
-  showDashboard = false,
+  projectView = false,
   children,
 }: {
   active: "dashboard" | "projects";
-  showDashboard?: boolean;
+  projectView?: boolean;
   children?: ReactNode;
 }) {
   const [clock, setClock] = useState("--:--:--");
@@ -37,7 +37,7 @@ export function TopBar({
       <strong className="brand">MY AGENT OFFICE</strong>
       <span className="version">v0.2.0</span>
       <nav className="nav">
-        {NAV.filter((item) => item.id !== "dashboard" || showDashboard).map((item) => {
+        {NAV.filter((item) => projectView ? item.id === "dashboard" || item.id === "projects" : item.id !== "dashboard").map((item) => {
           const content = (
             <>
               <i>{item.icon}</i> {item.label}
@@ -57,7 +57,7 @@ export function TopBar({
       </nav>
       <div className="topbar-actions">{children}</div>
       <span className="clock">{clock}</span>
-      <span className="menu-status">● System Ready</span>
+      {!projectView && <span className="menu-status">● System Ready</span>}
     </header>
   );
 }
