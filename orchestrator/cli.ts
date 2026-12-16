@@ -77,6 +77,7 @@ async function main() {
   const options: WorkflowOptions = {
     runId,
     requirementPath,
+    requirementSnapshotPath: typeof args["requirement-snapshot"] === "string" ? args["requirement-snapshot"] : undefined,
     projectDir: typeof args["project-dir"] === "string" ? args["project-dir"] : undefined,
     roles,
     baModel,

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { agentDocumentsPath, PROJECT_DOCUMENTS_DIR } from "../src/data/projects.ts";
 import { BA_REQUIREMENTS_MARKDOWN } from "../src/lib/requirements-markdown.ts";
 import { artifactsDir } from "./paths.ts";
 import type { Handoff, RoleKey } from "./types.ts";
@@ -147,41 +148,54 @@ export async function publishProjectOutputs(
     throw new Error("โฟลเดอร์ส่งมอบต้องเป็นโฟลเดอร์โปรเจกต์ของ requirement");
   }
   const sourceRoot = await realpath(runDir);
-  const destinations = new Map<string, { relative: string; source: string }>();
-  const addFile = (destination: string, source: string) => {
+  const destinations = new Map<string, { relative: string; source: string; content?: string }>();
+  const addFile = (destination: string, source: string, content?: string) => {
     const relative = projectDestination(destination, path.basename(requirement));
-    destinations.set(pathKey(relative), { relative, source: relativeFile(source) });
+    destinations.set(pathKey(relative), { relative, source: relativeFile(source), content });
   };
 
+  const documentsPrefix = `${PROJECT_DOCUMENTS_DIR}/`;
   for (const handoff of handoffs) {
     if (handoff.status !== "completed") continue;
+    const folder = agentDocumentsPath(handoff.agent);
+    const documentPath = (relative: string) => relative.startsWith(`${folder}/`)
+      ? relative
+      : `${folder}/${relative.slice(documentsPrefix.length)}`;
     if (handoff.agent === "ba") {
-      addFile(BA_REQUIREMENTS_MARKDOWN, path.relative(runDir, path.join(artifactsDir(runDir), BA_REQUIREMENTS_MARKDOWN)));
+      addFile(`${folder}/${BA_REQUIREMENTS_MARKDOWN}`, path.relative(runDir, path.join(artifactsDir(runDir), BA_REQUIREMENTS_MARKDOWN)));
     }
     for (const artifact of handoff.artifacts) {
       const relative = relativeFile(artifact.path);
       const filename = path.posix.basename(relative);
-      if (relative.startsWith("docs/")) addFile(relative, relative);
-      else if (DOCUMENTS.has(filename)) addFile(`docs/${filename}`, relative);
+      if (handoff.agent === "ba" && filename === BA_REQUIREMENTS_MARKDOWN) continue;
+      if (relative.startsWith(documentsPrefix)) {
+        addFile(documentPath(relative), relative, artifact.content);
+      } else if (DOCUMENTS.has(filename)) {
+        addFile(`${folder}/${filename}`, relative, artifact.content);
+      }
     }
     if (canWriteCode(handoff.agent)) {
       for (const change of handoff.changedFiles) {
         if (change.changeType === "added" || change.changeType === "modified" || change.changeType === "renamed") {
-          addFile(change.path, change.path);
+          const relative = relativeFile(change.path);
+          const destination = relative.startsWith(documentsPrefix) ? documentPath(relative) : relative;
+          if (!destinations.has(pathKey(destination)) || !relative.startsWith(documentsPrefix)) {
+            addFile(destination, relative);
+          }
         }
       }
     }
   }
 
   const files: ProjectFile[] = [];
-  for (const { relative, source } of destinations.values()) {
-    const input = await readExistingFile(sourceRoot, source);
-    if (!input) throw new Error(`ไม่พบไฟล์ส่งมอบในรอบงาน: ${source}`);
+  for (const { relative, source, content } of destinations.values()) {
+    const bytes = content === undefined ? (await readExistingFile(sourceRoot, source))?.bytes : Buffer.from(content);
+    if (!bytes) throw new Error(`ไม่พบไฟล์ส่งมอบในรอบงาน: ${source}`);
     files.push({
       relative,
       target: path.join(root, relative),
       before: await readExistingFile(root, relative),
-      bytes: input.bytes,
+      bytes,
     });
   }
   await replaceProjectFiles(root, files);

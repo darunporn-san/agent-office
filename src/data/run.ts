@@ -52,6 +52,7 @@ export interface ProjectRunIndex {
   runs: RunHistoryEntry[];
   latestBaOutput?: BaOutput;
   projectBaDocument?: string;
+  projectAgentFolders?: Array<{ role: string; path: string }>;
 }
 
 export type { UsageSummary };

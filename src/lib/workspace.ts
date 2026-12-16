@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -188,7 +189,14 @@ export async function writeRequirement(projectPath: string, content: string): Pr
   } catch {
     throw new WorkspaceError("project folder was not found on this machine", 409);
   }
-  await writeFile(path.join(projectPath, REQUIREMENT_FILE), validateRequirementContent(content), "utf8");
+  const text = validateRequirementContent(content);
+  const draft = path.join(projectPath, `.requirement-${randomUUID()}.tmp`);
+  try {
+    await writeFile(draft, text, { encoding: "utf8", flag: "wx" });
+    await rename(draft, path.join(projectPath, REQUIREMENT_FILE));
+  } finally {
+    await unlink(draft).catch(() => {});
+  }
 }
 
 export async function readRequirement(projectPath: string): Promise<RequirementInfo> {

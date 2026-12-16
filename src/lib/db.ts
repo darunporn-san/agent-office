@@ -27,6 +27,13 @@ CREATE TABLE IF NOT EXISTS project_run_launches (
   pid INTEGER,
   started_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS project_requirement_versions (
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  content TEXT NOT NULL,
+  saved_at INTEGER NOT NULL,
+  PRIMARY KEY (project_id, version)
+);
 `;
 
 const ADDED_COLUMNS: Array<[string, string]> = [

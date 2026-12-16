@@ -1,17 +1,18 @@
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { agents, CHATGPT_SOL } from "@/config/agents";
 import { EXECUTABLE_ROLES, isRoleEnabled, loadTeamConfig } from "../../orchestrator/config";
 import { workflowStagesFor } from "../../orchestrator/workflow-engine";
-import { REQUIREMENT_FILE, type ProjectInfo } from "@/data/projects";
+import { REQUIREMENT_FILE, REQUIREMENT_RUN_SNAPSHOT, type ProjectInfo, type RequirementRunSnapshot } from "@/data/projects";
 import { getDb } from "./db";
 import { listRuns } from "./project-runs";
 import { getTeamConfig } from "./projects-repo";
+import { baselineVersion, findBaBaseline, versionedRequirement, withRequirementLock } from "./requirement-versions";
 import { runDir, runsRoot, stateFile } from "./runner";
-import { validateRequirementContent, WorkspaceError } from "./workspace";
+import { readRequirement, validateRequirementContent, WorkspaceError } from "./workspace";
 
 const runFile = promisify(execFile);
 const LAUNCH_TIMEOUT_MS = 30_000;
@@ -135,12 +136,6 @@ export async function startProjectRun(project: ProjectInfo) {
 
   if (!path.isAbsolute(project.path)) throw new WorkspaceError("โปรเจกต์นี้ยังไม่มีโฟลเดอร์", 409);
   const requirement = path.join(project.path, REQUIREMENT_FILE);
-  const content = await readFile(requirement, "utf8").catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") throw new WorkspaceError("เพิ่ม requirement.md ก่อนเริ่มรอบงาน", 409);
-    throw error;
-  });
-  validateRequirementContent(content);
-
   const team = getTeamConfig(project.id);
   const globalTeam = await loadTeamConfig();
   const stages = workflowStagesFor(EXECUTABLE_ROLES.filter((role) => team?.enabled[role] && isRoleEnabled(globalTeam, role)));
@@ -151,12 +146,29 @@ export async function startProjectRun(project: ProjectInfo) {
     throw new WorkspaceError("ตั้งค่า OPENAI_API_KEY บนเซิร์ฟเวอร์ Dashboard ก่อนรัน BA ด้วย GPT", 409);
   }
 
+  const snapshot = await withRequirementLock(project.id, async (): Promise<RequirementRunSnapshot> => {
+    const current = await readRequirement(project.path);
+    if (!current.exists) throw new WorkspaceError("เพิ่ม requirement.md ก่อนเริ่มรอบงาน", 409);
+    const content = validateRequirementContent(current.preview);
+    const baseline = await findBaBaseline(project, runs);
+    const { version } = await versionedRequirement(project, current, baseline);
+    const previous = baseline && baselineVersion(project.id, baseline);
+    if (version === undefined) throw new WorkspaceError("บันทึกเวอร์ชัน requirement ไม่สำเร็จ", 500);
+    return {
+      version,
+      content,
+      before: baseline && previous ? { version: previous, content: baseline.content, report: baseline.report } : undefined,
+    };
+  });
+
   const launch = reserveLaunch(project.id);
   if (!launch.started) return launch;
 
   const cwd = path.resolve(process.env.AGENT_OFFICE_ROOT || process.cwd());
+  const snapshotFile = path.join(path.dirname(stateFile(launch.runId)), REQUIREMENT_RUN_SNAPSHOT);
   const args = [
     "--requirement", requirement,
+    "--requirement-snapshot", snapshotFile,
     "--project-dir", project.path,
     "--agents", stages.map((stage) => stage.role).join(","),
   ];
@@ -167,6 +179,7 @@ export async function startProjectRun(project: ProjectInfo) {
 
   try {
     await runStateCommand("init", launch.runId, requirement, cwd);
+    await writeFile(snapshotFile, JSON.stringify(snapshot), { encoding: "utf8", flag: "wx" });
     await launchWorkflow(project.id, launch.runId, cwd, args);
     return launch;
   } catch (error) {

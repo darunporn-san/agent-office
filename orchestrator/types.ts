@@ -117,6 +117,7 @@ export interface WorkflowStage {
 export interface WorkflowOptions {
   runId: string;
   requirementPath: string;
+  requirementSnapshotPath?: string;
   projectDir?: string;
   roles: RoleKey[];
   baModel?: BaModel;

@@ -46,7 +46,17 @@ export interface RequirementInfo {
   lines: number;
   updatedAt: number | null;
   preview: string;
+  version?: number;
+  versions?: Array<{ version: number; savedAt: number }>;
 }
+
+export interface RequirementRunSnapshot {
+  version: number;
+  content: string;
+  before?: { version: number; content: string; report: string };
+}
+
+export const REQUIREMENT_RUN_SNAPSHOT = "requirement-input.json";
 
 export const statusMeta: Record<ProjectStatus, { label: string }> = {
   running: { label: "Running" },
@@ -59,6 +69,11 @@ export const NAME_MAX = 80;
 export const DESCRIPTION_MAX = 500;
 export const REQUIREMENT_MAX_BYTES = 1_000_000;
 export const REQUIREMENT_FILE = "requirement.md";
+export const PROJECT_DOCUMENTS_DIR = "docs";
+
+export function agentDocumentsPath(roleKey: string): string {
+  return `${PROJECT_DOCUMENTS_DIR}/${roleKey}`;
+}
 
 export function slugify(value: string): string {
   const slug = value

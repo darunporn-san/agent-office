@@ -2,6 +2,7 @@
 
 import { useId, useRef, useState, type ReactNode } from "react";
 import { REQUIREMENT_FILE, REQUIREMENT_MAX_BYTES, type ProjectInfo, type RequirementInfo } from "@/data/projects";
+import type { ProjectRunIndex } from "@/data/run";
 
 export function Panel({
   icon,
@@ -27,16 +28,30 @@ export function ProjectOverviewPanel({
   project,
   requirement,
   baDocument,
+  agentFolders,
 }: {
   project: ProjectInfo;
   requirement: RequirementInfo | null;
   baDocument?: string;
+  agentFolders?: ProjectRunIndex["projectAgentFolders"];
 }) {
   return (
     <Panel icon="❖" title="PROJECT OVERVIEW">
       <dl className="overview">
         <dt>Location</dt>
         <dd className="link" title={project.path}>{project.path || "—"}</dd>
+        {!!agentFolders?.length && (
+          <>
+            <dt>Agent folders</dt>
+            <dd>
+              <ul className="agent-output-folders">
+                {agentFolders.map((folder) => (
+                  <li key={folder.path}><strong>{folder.role}</strong><code className="link">{folder.path}/</code></li>
+                ))}
+              </ul>
+            </dd>
+          </>
+        )}
         <dt>Git</dt>
         <dd>
           {project.isGit ? (
@@ -53,7 +68,7 @@ export function ProjectOverviewPanel({
             <span className="muted">{requirement ? "Not added yet" : "—"}</span>
           )}
         </dd>
-        {baDocument && (
+        {baDocument && !agentFolders?.some((folder) => folder.role === "BA") && (
           <>
             <dt>BA Output</dt>
             <dd className="link" title={baDocument}>{baDocument}</dd>
@@ -254,7 +269,7 @@ export function RequirementIntakePanel({
 
       <div className="pasted">
         <div className="pasted-head">
-          <span>▤ {requirement?.exists ? requirement.file : "Requirement"}</span>
+          <span>▤ {requirement?.exists ? requirement.file : "Requirement"}{requirement?.version ? ` · v${requirement.version}` : ""}</span>
           {requirement?.exists && (
             <span className="muted">
               {requirement.lines} lines · {formatBytes(requirement.bytes)}
@@ -279,6 +294,21 @@ export function RequirementIntakePanel({
           </p>
         )}
       </div>
+      {!!requirement?.versions?.length && (
+        <details className="requirement-versions">
+          <summary>Version history ({requirement.versions.length})</summary>
+          <ul>
+            {requirement.versions.map((entry) => (
+              <li key={entry.version}>
+                <a href={`/api/projects/${encodeURIComponent(projectId)}/requirement?version=${entry.version}`} target="_blank" rel="noreferrer">
+                  v{entry.version}{entry.version === requirement.version ? " · ล่าสุด" : ""}
+                </a>
+                <time dateTime={new Date(entry.savedAt).toISOString()}>{new Date(entry.savedAt).toLocaleString("th-TH")}</time>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
     </Panel>
   );
 }

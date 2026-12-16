@@ -1266,6 +1266,42 @@ button {
   margin: 0;
 }
 
+.agent-output-folders {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-output-folders li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.requirement-versions {
+  padding: 7px 10px;
+}
+
+.requirement-versions summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.requirement-versions ul {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.requirement-versions li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 0;
+}
+
 .intake-buttons {
   display: grid;
   grid-template-columns: 1fr 1fr;

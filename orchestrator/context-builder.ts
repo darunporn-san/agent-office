@@ -35,6 +35,8 @@ export interface BuildContextInput {
   runDir: string;
   clarifications?: string;
   previousRequirements?: string;
+  previousRequirementInput?: string;
+  previousRequirementVersion?: string;
   handoffs: Record<string, Handoff>;
 }
 
@@ -85,6 +87,13 @@ export async function buildContext(input: BuildContextInput): Promise<ContextPac
     if (input.previousRequirements) {
       inputs.previousRequirements = input.previousRequirements;
       inputs.requirementDelta = "เปรียบเทียบ requirement ปัจจุบันกับ previousRequirements และระบุ changes";
+    }
+    if (input.previousRequirementInput !== undefined) {
+      inputs.previousRequirementInput = input.previousRequirementInput;
+      inputs.previousRequirementVersion = input.previousRequirementVersion;
+      inputs.requirementDelta = input.requirement === input.previousRequirementInput
+        ? "ไฟล์ requirement ต้นทางของสองเวอร์ชันมีเนื้อหาเหมือนกัน ให้คงข้อกำหนดและ ID เดิมในรายงาน และระบุว่าไม่มีการเปลี่ยนแปลง"
+        : "ตรวจไฟล์ต้นทาง previousRequirementInput เทียบ currentRequirement ใช้ previousRequirements เป็นรายงาน BA ฉบับฐาน ระบุข้อที่เพิ่ม แก้ และนำออกใน Requirement Changes พร้อม ID ที่เกี่ยวข้อง รักษา ID และข้อเดิมที่ไม่เปลี่ยน แล้วส่งรายงานฉบับเต็มล่าสุด";
     }
   } else {
     const requirementArtifact =

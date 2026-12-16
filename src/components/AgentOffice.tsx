@@ -59,6 +59,7 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
   const progress = useRef({ signature: "", at: 0 });
   const followedId = useRef<string | undefined>(undefined);
   const requestedRun = useRef(false);
+  const requirementRequest = useRef(0);
 
   const projectId = encodeURIComponent(project.id);
   const projectQuery = `projectId=${projectId}`;
@@ -102,19 +103,27 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
     return () => { cancelled = true; };
   }, [project.id, applyTeam]);
 
-  useEffect(() => {
-    let cancelled = false;
-    fetch(`/api/projects/${encodeURIComponent(project.id)}/requirement`, { cache: "no-store" })
+  const refreshRequirement = useCallback((signal?: AbortSignal) => {
+    const request = ++requirementRequest.current;
+    return fetch(`/api/projects/${projectId}/requirement`, { cache: "no-store", signal })
       .then(async (response) => {
         if (!response.ok) throw new Error(`อ่าน requirement ไม่ได้ (HTTP ${response.status})`);
         const data = (await response.json()) as { requirement: RequirementInfo };
-        if (!cancelled) setRequirement((current) => current ?? data.requirement);
+        if (!signal?.aborted && request === requirementRequest.current) {
+          setRequirement(data.requirement);
+          setRequirementError(null);
+        }
       })
       .catch((error: Error) => {
-        if (!cancelled) setRequirementError(error.message);
+        if (!signal?.aborted && request === requirementRequest.current) setRequirementError(error.message);
       });
-    return () => { cancelled = true; };
-  }, [project.id]);
+  }, [projectId]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void refreshRequirement(controller.signal);
+    return () => controller.abort();
+  }, [refreshRequirement]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -217,6 +226,7 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
 
       viewRun(data.runId);
       void refreshRunIndex();
+      void refreshRequirement();
     } catch (error) {
       setStartError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -539,8 +549,22 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
         </main>
 
         <aside className="col-stats">
-          <ProjectOverviewPanel project={project} requirement={requirement} baDocument={runIndex?.projectBaDocument} />
-          <RequirementIntakePanel projectId={project.id} requirement={requirement} loadError={requirementError} onSaved={setRequirement} />
+          <ProjectOverviewPanel
+            project={project}
+            requirement={requirement}
+            baDocument={runIndex?.projectBaDocument}
+            agentFolders={runIndex?.projectAgentFolders}
+          />
+          <RequirementIntakePanel
+            projectId={project.id}
+            requirement={requirement}
+            loadError={requirementError}
+            onSaved={(saved) => {
+              requirementRequest.current += 1;
+              setRequirement(saved);
+              setRequirementError(null);
+            }}
+          />
           {runState && (
             <Panel icon="▥" title="RUN STATS">
               <div className="stat-grid">

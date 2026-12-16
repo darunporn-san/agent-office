@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { CHATGPT_SOL, SOL_MODEL } from "../src/config/agents.ts";
+import type { RequirementRunSnapshot } from "../src/data/projects.ts";
 import { BA_REQUIREMENTS_JSON, BA_REQUIREMENTS_MARKDOWN, renderRequirementsMarkdown } from "../src/lib/requirements-markdown.ts";
 import {
   beginStage,
@@ -204,15 +205,16 @@ export async function runWorkflow(
   const runDir = resolveRunDir(options.runId);
   assertInsideRunsRoot(runDir);
   const { profiles, team } = await loadRoles();
-  const requirement = await readFile(path.resolve(options.requirementPath), "utf8");
+  const snapshot = options.requirementSnapshotPath
+    ? JSON.parse(await readFile(options.requirementSnapshotPath, "utf8")) as RequirementRunSnapshot
+    : undefined;
+  const requirement = snapshot?.content ?? await readFile(path.resolve(options.requirementPath), "utf8");
   const requirementId = requirementIdFromPath(options.requirementPath);
-  const requirementVersion = options.requirementVersion ?? "1.0.0";
+  const requirementVersion = snapshot ? `${snapshot.version}.0.0` : options.requirementVersion ?? "1.0.0";
   const requirementHash = hash(requirement);
-  // Delta ใช้เฉพาะเมื่อผู้ใช้ส่ง requirements เวอร์ชันก่อนมาให้เท่านั้น
-  // ไม่ใช้ artifact ของรอบตัวเองเป็น previous เพราะจะทำให้ทุก rerun กลายเป็น delta
-  const previousRequirements = options.previousRequirementsPath
+  const previousRequirements = snapshot?.before?.report ?? (options.previousRequirementsPath
     ? await readFile(path.resolve(options.previousRequirementsPath), "utf8")
-    : null;
+    : undefined);
   const stages: Record<string, StageRecord> = {};
   const handoffs: Record<string, Handoff> = {};
   const requestedRoles = new Set(options.roles);
@@ -224,6 +226,7 @@ export async function runWorkflow(
   await writeJson(path.join(officeDir(runDir), "requirement-meta.json"), {
     requirementId,
     requirementVersion,
+    previousRequirementVersion: snapshot?.before?.version,
     requirementHash,
     requirementPath: path.resolve(options.requirementPath),
     updatedAt: new Date().toISOString(),
@@ -290,7 +293,9 @@ export async function runWorkflow(
       requirement,
       model,
       runDir,
-      previousRequirements: previousRequirements ?? undefined,
+      previousRequirements,
+      previousRequirementInput: snapshot?.before?.content,
+      previousRequirementVersion: snapshot?.before ? `${snapshot.before.version}.0.0` : undefined,
       handoffs,
     });
     const inputHash = hash({
@@ -561,6 +566,9 @@ export async function runWorkflow(
       message = `บันทึกผลลงโฟลเดอร์โปรเจกต์ไม่สำเร็จ: ${error instanceof Error ? error.message : String(error)}`;
       await errorRun(runDir, message);
     }
+  }
+  if (status === "completed" && snapshot?.before && stages.ba?.status === "completed") {
+    message += ` · BA เทียบ requirement v${snapshot.before.version} → v${snapshot.version}`;
   }
 
   const result: WorkflowResult = {

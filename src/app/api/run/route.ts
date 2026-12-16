@@ -1,10 +1,12 @@
-import { lstat } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import path from "node:path";
 import { NextResponse } from "next/server";
+import { agentDocumentsPath, PROJECT_DOCUMENTS_DIR } from "@/data/projects";
 import { activeOf, type ProjectRunIndex, type RunHistoryEntry } from "@/data/run";
 import { baOutputLinks, findBaOutput, hasCompletedBa, listRuns } from "@/lib/project-runs";
 import { getProject } from "@/lib/projects-repo";
 import { BA_REQUIREMENTS_JSON, BA_REQUIREMENTS_MARKDOWN } from "@/lib/requirements-markdown";
+import { TEAM } from "@/lib/team";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -31,8 +33,19 @@ export async function GET(request: Request) {
   const index: ProjectRunIndex = { runs: runs.map(historyEntry) };
   if (project) {
     if (path.isAbsolute(project.path)) {
-      const document = path.join(project.path, BA_REQUIREMENTS_MARKDOWN);
-      if ((await lstat(document).catch(() => null))?.isFile()) index.projectBaDocument = document;
+      const docs = path.join(project.path, PROJECT_DOCUMENTS_DIR);
+      const entries = (await lstat(docs).catch(() => null))?.isDirectory()
+        ? await readdir(docs, { withFileTypes: true }).catch(() => [])
+        : [];
+      const directories = new Set(entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name));
+      index.projectAgentFolders = TEAM
+        .filter(({ key }) => directories.has(key))
+        .map(({ key, role }) => ({ role, path: agentDocumentsPath(key) }));
+      const legacyBaDocument = path.join(project.path, BA_REQUIREMENTS_MARKDOWN);
+      const baDocument = directories.has("ba")
+        ? path.join(project.path, agentDocumentsPath("ba"), BA_REQUIREMENTS_MARKDOWN)
+        : legacyBaDocument;
+      if ((await lstat(baDocument).catch(() => null))?.isFile()) index.projectBaDocument = baDocument;
     }
     for (const run of runs) {
       if (!hasCompletedBa(run.state)) continue;

@@ -328,6 +328,34 @@ test("requirement delta is passed to BA and changes artifact content", async () 
   assert.ok(String(baContext.inputs.requirementDelta).includes("previousRequirements"));
 });
 
+test("versioned BA runs compare the exact before and after inputs with the previous report", async () => {
+  const requirementPath = path.join(scratchProject, "versioned-requirement.md");
+  const snapshotPath = path.join(scratchProject, "versioned-input.json");
+  const content = "# Requirement\nFR-01 ใช้คูปองได้";
+  const before = {
+    version: 1,
+    content: "# Requirement\nFR-01 เพิ่มสินค้า",
+    report: "# Previous report\nFR-01 เพิ่มสินค้า",
+  };
+  await writeFile(requirementPath, "This file changed after the run was queued", "utf8");
+  await writeFile(snapshotPath, JSON.stringify({ version: 2, content, before }), "utf8");
+  const result = await runWorkflow({
+    runId: "test-versioned-ba",
+    roles: ["ba"],
+    stopAfter: "ba",
+    requirementPath,
+    requirementSnapshotPath: snapshotPath,
+  }, silent, undefined, fakeRunner);
+  assert.equal(result.status, "completed", result.message);
+  assert.match(result.message, /v1 → v2/);
+  const packet = JSON.parse(await readFile(path.join(result.runDir, ".agent-office", "context", "ba-ba.json"), "utf8"));
+  assert.equal(packet.requirementVersion, "2.0.0");
+  assert.equal(packet.inputs.currentRequirement, content);
+  assert.equal(packet.inputs.previousRequirementInput, before.content);
+  assert.equal(packet.inputs.previousRequirementVersion, "1.0.0");
+  assert.equal(packet.inputs.previousRequirements, before.report);
+});
+
 test("GPT-6.2 Sol runs the BA stage through OpenAI Responses and writes the validated handoff", async (t) => {
   const runId = "ba-openai";
   const previousKey = process.env.OPENAI_API_KEY;
@@ -479,7 +507,7 @@ test("ChatGPT Sol uses signed-in Codex without forwarding the API key", async (t
   assert.equal(await readFile(path.join(artifacts, "requirements.md"), "utf8"), document);
 });
 
-test("successful runs update the BA document and SA artifacts in the project", async () => {
+test("successful runs update the BA and SA documents in their agent folders", async () => {
   const projectDir = path.join(scratchProject, "publish-documents");
   await mkdir(projectDir);
   const requirementPath = path.join(projectDir, "requirement.md");
@@ -504,14 +532,35 @@ test("successful runs update the BA document and SA artifacts in the project", a
 
   const first = await run("publish-docs-first");
   assert.equal(first.status, "completed", first.message);
-  assert.deepEqual(first.publishedFiles, ["requirements.md", "docs/architecture.json"]);
+  assert.deepEqual(first.publishedFiles, ["docs/ba/requirements.md", "docs/sa/architecture.json"]);
   const second = await run("publish-docs-second");
   assert.equal(second.status, "completed", second.message);
-  assert.deepEqual((await readdir(projectDir)).sort(), ["docs", "requirement.md", "requirements.md"]);
+  assert.deepEqual((await readdir(projectDir)).sort(), ["docs", "requirement.md"]);
   assert.equal(await readFile(path.join(projectDir, "requirement.md"), "utf8"), requirement);
-  assert.match(await readFile(path.join(projectDir, "requirements.md"), "utf8"), /publish-docs-second/);
-  assert.deepEqual(JSON.parse(await readFile(path.join(projectDir, "docs", "architecture.json"), "utf8")), { revision: "publish-docs-second" });
+  assert.match(await readFile(path.join(projectDir, "docs", "ba", "requirements.md"), "utf8"), /publish-docs-second/);
+  assert.deepEqual(JSON.parse(await readFile(path.join(projectDir, "docs", "sa", "architecture.json"), "utf8")), { revision: "publish-docs-second" });
   assert.match(await readFile(path.join(first.runDir, ".agent-office", "artifacts", "requirements.md"), "utf8"), /publish-docs-first/);
+});
+
+test("identically named documents retain the content of their own agent", async () => {
+  const projectDir = path.join(scratchProject, "same-document-name");
+  const runDir = path.join(scratchRuns, "same-document-name");
+  await mkdir(projectDir);
+  await mkdir(path.join(runDir, "docs"), { recursive: true });
+  const requirementPath = path.join(projectDir, "requirement.md");
+  await writeFile(requirementPath, "# Project requirement", "utf8");
+  await writeFile(path.join(runDir, "docs", "report.md"), "# Frontend report", "utf8");
+  const backend = makeHandoff({ role: "backend", runId: "same-document-name", taskId: "backend-backend" });
+  const frontend = makeHandoff({ role: "frontend", runId: "same-document-name", taskId: "frontend-frontend" });
+  backend.artifacts = [{ name: "Report", path: "docs/report.md", mediaType: "text/markdown", content: "# Backend report" }];
+  frontend.artifacts = [{ name: "Report", path: "docs/report.md", mediaType: "text/markdown", content: "# Frontend report" }];
+  backend.changedFiles = [{ path: "docs/report.md", changeType: "added" }];
+  frontend.changedFiles = backend.changedFiles;
+
+  const files = await publishProjectOutputs(projectDir, requirementPath, runDir, [backend, frontend], () => true);
+  assert.deepEqual(files, ["docs/backend/report.md", "docs/frontend/report.md"]);
+  assert.equal(await readFile(path.join(projectDir, "docs", "backend", "report.md"), "utf8"), "# Backend report");
+  assert.equal(await readFile(path.join(projectDir, "docs", "frontend", "report.md"), "utf8"), "# Frontend report");
 });
 
 test("generated source is published at its project path without touching the requirement", async () => {

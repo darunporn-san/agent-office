@@ -15,7 +15,7 @@
 - **GPT-6.2 Sol (ChatGPT)** ใช้โควตาของบัญชี ChatGPT ผ่าน `codex exec` ให้ติดตั้ง Codex CLI และลงชื่อเข้าใช้ด้วย ChatGPT ผ่าน `codex login` ในเครื่องที่รัน Dashboard ถ้า CLI อยู่นอก `PATH` ให้ตั้ง `AGENT_CODEX_PATH` ใน `.env.local` เป็นพาธของตัวรัน
 - **GPT-6.2 Sol (API)** และ **GPT-6.2 Astra (API)** ใช้โควตาของโปรเจกต์ OpenAI API ตั้ง `OPENAI_API_KEY` ใน `.env.local` หรือ environment ของโปรเซสที่รัน Orchestrator
 
-รอบที่สำเร็จจาก Dashboard จะอัปเดต `requirements.md` ในโฟลเดอร์ที่แสดงใน **Project Overview → Location** เอกสารออกแบบจะอยู่ใน `docs/` และไฟล์ที่ Agent สร้างหรือแก้จะใช้พาธเดิมภายในโปรเจกต์ ดูผลย้อนหลังผ่าน **Artifacts** และ **Run History** หากเริ่มรอบด้วย CLI ให้ใช้ `--project-dir` ร่วมกับ `--requirement` ที่อยู่ในโฟลเดอร์นั้นเพื่อบันทึกผลส่งมอบ
+รอบที่สำเร็จจาก Dashboard จะอัปเดตเอกสารใน `docs/<agent>/` ของโฟลเดอร์ที่แสดงใน **Project Overview → Location** เช่น `docs/ba/requirements.md` และ `docs/sa/architecture.json` ไฟล์โค้ดใช้พาธของไฟล์ในโปรเจกต์ ดูผลย้อนหลังผ่าน **Artifacts** และ **Run History** หากเริ่มรอบด้วย CLI ให้ใช้ `--project-dir` ร่วมกับ `--requirement` ที่อยู่ในโฟลเดอร์นั้นเพื่อบันทึกผลส่งมอบ
 
 ## Run
 
