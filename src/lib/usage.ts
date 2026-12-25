@@ -2,16 +2,8 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { runDir } from "./runner";
 
-export interface UsageSummary {
-  totalInputTokens: number;
-  totalOutputTokens: number;
-  totalCacheReadInputTokens: number;
-  totalCacheCreationInputTokens: number;
-  totalCostUsd: number | null;
-  executions: number;
-  perAgent: Record<string, { input: number; output: number; costUsd: number | null; executions: number }>;
-  updatedAt: string;
-}
+import { readExecutions, summarizeUsage, type UsageSummary } from "../../orchestrator/token-monitor";
+export type { UsageSummary };
 
 export async function readRunUsage(runId: string): Promise<UsageSummary | null> {
   try {
@@ -19,7 +11,13 @@ export async function readRunUsage(runId: string): Promise<UsageSummary | null> 
       path.join(runDir(runId), ".agent-office", "usage.json"),
       "utf8",
     );
-    return JSON.parse(raw) as UsageSummary;
+    const summary = JSON.parse(raw) as UsageSummary;
+    if (summary.totalCacheReadInputTokens + summary.totalCacheCreationInputTokens > 0 &&
+        Object.values(summary.perAgent).some(agent => agent.cacheRead === undefined)) {
+      const records = await readExecutions(runDir(runId));
+      if (records.length) return summarizeUsage(records);
+    }
+    return summary;
   } catch {
     return null;
   }

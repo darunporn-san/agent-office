@@ -22,7 +22,7 @@ options:
   --help                      แสดงวิธีใช้
 
 หมายเหตุ:
-  - ค่าเริ่มต้นเปิด BA/SA และรองรับ Tester เฉพาะ test-plan เมื่อเลือก tester
+  - ค่าเริ่มต้นเปิด BA, SA, Backend และ Tester โดย Reviewer เป็นทางเลือก
   - เมื่อเปิด tester จะเตรียม test-plan หลัง BA และรันทดสอบเมื่อ dependency พร้อม
   - เมื่อมีงานต่อจาก BA จะรออนุมัติ Requirement ก่อนเริ่มออกแบบ`;
 

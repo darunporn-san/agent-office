@@ -227,6 +227,11 @@ export async function buildContext(input: BuildContextInput): Promise<ContextPac
       ...(input.role === "reviewer" ? [
         "ตรวจ Integration และยืนยันว่า Build พร้อมทดสอบ ส่ง review-report.json โดยระบุ testableBuild=true เมื่อมีหลักฐานว่าพร้อมเท่านั้น",
       ] : []),
+      ...(input.role === "backend" || input.role === "frontend" ? [
+        "ส่งผลใน " + input.role + "-result.json พร้อม targetBuild, testableBuild และ " +
+          (input.role === "backend" ? "apiReady" : "uiReady") +
+          " ระบุ integratedComponents และ integratedBuild ตามหลักฐานจริงเฉพาะเมื่อพร้อมให้ Tester ใช้งาน",
+      ] : []),
       ...(input.role === "tester" && isImplementer ? [
         input.taskId.startsWith("regression-")
           ? "รัน Regression Test และส่ง regression-report.json พร้อมผลจริงและหลักฐานเพื่อ QA Sign-off"
@@ -269,7 +274,7 @@ export function composePrompt(packet: ContextPacket, includeRules = true): strin
     ...packet.constraints.map((item) => `- ${item}`),
     "",
     "## Inputs",
-    JSON.stringify(packet.inputs, null, 2),
+    JSON.stringify(packet.inputs),
     "",
     "## Required Output Metadata",
     JSON.stringify(
@@ -281,8 +286,6 @@ export function composePrompt(packet: ContextPacket, includeRules = true): strin
         taskId: packet.taskId,
         agent: packet.agent,
       },
-      null,
-      2,
     ),
     "",
     "ส่ง JSON object เดียวตาม Handoff Schema เท่านั้น ห้ามมีข้อความอื่นนอก JSON",

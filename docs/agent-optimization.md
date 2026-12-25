@@ -7,14 +7,8 @@
 กำหนด Model ประจำตำแหน่งดังนี้:
 
 - Manager: TypeScript Orchestrator (No LLM)
-- BA: Haiku
-- SA: Sonnet
-- UX/UI: Sonnet
-- Backend: Sonnet
-- Frontend: Sonnet
-- Reviewer: Sonnet
-- Tester: Sonnet
-- DevOps: Sonnet
+- GPT-6.2 Sol Light (low): BA, UX/UI, Tester, DevOps
+- GPT-6.2 Sol Medium: SA, Backend, Frontend, Reviewer
 
 ห้ามสลับ Model อัตโนมัติ
 
@@ -261,6 +255,82 @@ Restrictions:
 
 Output:
 - deployment-report.json
+
+### Current Workflow Map and Execution Rules
+
+The registry in `src/data/workflow.ts` and `src/data/qa.ts` defines 37 tasks across eight roles. Configure Team controls role selection. The server applies its execution policy and the canvas controls each task.
+
+| Role | Agent | Tasks |
+|---|---|---:|
+| BA | Atlas | 2 |
+| SA | Nova | 3 |
+| UX/UI | Pixel | 2 |
+| Backend | Forge | 3 |
+| Frontend | Lumen | 3 |
+| DevOps | Relay | 2 |
+| Reviewer | Sage | 2 |
+| Tester | Scout | 20 |
+
+#### Cross-role workflow
+
+| Task | Depends on |
+|---|---|
+| Requirement Analysis (`analysis`) → Acceptance Criteria (`criteria`) | `analysis` → `criteria` |
+| System Design (`system`) | `criteria` |
+| Database Design (`database`) / API Contract (`contract`) | `system` |
+| User Flow (`flow`) → UI Design (`design`) | `criteria` → `flow` |
+| API Development (`api`) / Database Implementation (`db`) | `contract` / `database` |
+| Backend Unit Testing (`backend-unit`) | `api` + `db` |
+| UI Development (`ui`) | `design` |
+| API Integration (`integration`) | `ui` + `contract` |
+| Frontend Unit Testing (`frontend-unit`) | `ui` + `integration` |
+| Code Review (`review`) / Security Review (`security`) | `backend-unit` + `frontend-unit` |
+| Environment Setup (`environment`) → CI/CD (`ci`) | `system` → `environment` |
+
+#### Tester task dependencies
+
+| Stage | Depends on |
+|---|---|
+| Requirement Review (`requirement-review`), Test Plan (`test-plan`), Functional Test Cases (`functional-test-cases`) | `criteria` |
+| API Test Cases (`api-test-cases`) | `contract` |
+| UI Test Cases (`ui-test-cases`) | `design` |
+| Integration Test Cases (`integration-test-cases`) | `contract` |
+| E2E Test Cases (`e2e-test-cases`) | `flow` + `design` |
+| Automation Test Prep (`automation-test-prep`) | `functional-test-cases` |
+| Functional Testing (`functional-test`) | `functional-test-cases.json` + testable build |
+| API Testing (`api-test`) | `api-test-cases` + `api` |
+| UI Testing (`ui-test`) | `ui-test-cases` + `ui` |
+| Integration Testing (`integration-test`) | `integration-test-cases.json` + integrated components |
+| E2E Testing (`e2e-test`) | `e2e-test-cases.json` + integrated build |
+| Accessibility Testing (`accessibility-test`), Visual Regression (`visual-regression-test`) | `ui` |
+| Performance Testing (`performance-test`) | `criteria` |
+| Analytics Testing (`analytics-test`) | Tracking spec + target build |
+| Retest (`retest`) | Bug fix + bug ID + original test case |
+| Regression Testing (`regression`) | Regression scope + target build |
+| Test Report (`test-report`) | All QA execution/completion results: `api-test`, `ui-test`, `integration-test`, `accessibility-test`, `visual-regression-test`, `performance-test`, `analytics-test`, `functional-test`, `e2e-test`, `regression`, and `retest` |
+
+Test Report aggregates statuses and evidence from enabled and in-scope QA execution tasks. UI Testing and API Testing are direct report dependencies; Retest is a separate follow-up task, not the only path for their results to reach the report.
+The Orchestrator builds this report deterministically from QA artifacts without invoking the Tester model; missing evidence remains `BLOCKED`.
+
+#### Default QA task sets
+
+| QA mode | Enabled by default |
+|---|---|
+| Full Stack | Basic planning + API + UI + Integration + Functional + E2E + Automation Prep + Regression + Test Report |
+| API Only | Basic planning + API + Integration + Regression + Test Report |
+| Frontend Only | Basic planning + UI + Functional + E2E + Regression + Test Report |
+| QA Only | Same task set as Full Stack; allows testing an existing target without a development Agent |
+
+Retest, Performance Testing, and Analytics Testing are opt-in. Retest can use an approved fix from an existing application.
+
+#### Scope, execution, and display
+
+- For Dashboard runs, Configure Team selects any of the eight roles. The run snapshot uses that selection. CLI-only runs use the CLI role list and its execution settings.
+- Reviewer is optional for all Tester tasks. When enabled, Review provides additional readiness evidence. When disabled, Tester uses the developer handoff or approved inputs for the current requirement version.
+- Backend and Frontend can supply `targetBuild`, `testableBuild`, `integratedComponents` and `integratedBuild`. API and UI testing require their own cases and readiness evidence (`apiReady` or `uiReady`). Supply only flags supported by actual results.
+- QA Only supports an existing target without developers. Provide Target Build, Environment, Target URL and the required approved inputs. Missing inputs block the affected task. An absent Reviewer never counts as a test pass.
+- “View All” keeps the full task graph visible and uses Locked, Off, Blocked, Running, Done, Failed, and Ready states to show availability. “Only Enabled Agents” filters to enabled Agents and omits Blocked tasks; in-scope Off tasks for enabled Agents remain visible so they can be toggled back on. Filtering preserves saved task positions.
+- The Test Report node remains visible in View All when out of scope, but is Blocked and non-interactive until its QA scope is available.
 
 ## 4. Standard Structured Handoff
 

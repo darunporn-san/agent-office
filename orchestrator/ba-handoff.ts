@@ -21,7 +21,7 @@ export function structuredBaSchema({ $schema: _draft, ...schema }: Schema): Sche
   return schema;
 }
 
-export function parseBaHandoff(text: string, schema: Schema, request: AgentRunRequest) {
+export function parseBaHandoff(text: string, schema: Schema, request: Pick<AgentRunRequest, "runId" | "taskId" | "role" | "runDir">) {
   let output: unknown;
   try {
     output = JSON.parse(text, (_key, value) => value === null ? undefined : value);

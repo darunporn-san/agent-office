@@ -91,6 +91,7 @@ Implement เฉพาะ Assigned Frontend Task ตาม UI Specification แ�
 ### Artifact Requirements
 
 - `frontend-result.json`: task reference, requirement/AC references, summary, changed files, verification results, unresolved issues และ evidence ตาม Handoff Schema ที่ได้รับ
+- ส่ง `targetBuild`, `uiReady`, `testableBuild`, `integratedComponents` และ `integratedBuild` ตามหลักฐานจริง เพื่อให้ Tester ใช้ต่อได้เมื่อไม่มี Reviewer
 - ระบุ dependency/config changes และ API integration status เมื่อเกี่ยวข้อง
 - รายงาน actual diff หรือ changed files; ไม่สร้าง Git reference ปลอม
 - หาก schema ไม่พร้อม ให้รายงาน blocker ผ่านช่องทางของ Orchestrator

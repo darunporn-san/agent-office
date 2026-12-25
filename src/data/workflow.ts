@@ -52,6 +52,7 @@ export function autoLayout() {
   const occupied = new Set<string>();
   for (const node of TASKS) {
     let column = Math.max(0, ...node.dependencies.map((id) => columns.get(id)! + 1));
+    if (node.id === "regression" || node.id === "analytics-test") column = Math.max(column, 7);
     while (occupied.has(column + ":" + node.lane)) column++;
     occupied.add(column + ":" + node.lane);
     columns.set(node.id, column);
@@ -114,8 +115,13 @@ export function taskWarnings(config: WorkflowConfig, enabled: Set<string>, input
         const parent = taskById.get(id)!;
         if (!config.disabled.includes(id) && enabled.has(parent.agentId) && !warnings.has(id)) continue;
         const substitutes = [...inputs, ...Object.keys(config.qa?.approved ?? {})];
+        const needed = node.requiredArtifacts?.filter(key => parent.outputArtifacts.includes(key));
+        if (needed?.length && needed.every(key => substitutes.includes(key))) continue;
         if (node.requiredArtifacts?.every(key => substitutes.includes(key))) continue;
+        if ((id === "api" && substitutes.includes("api-ready")) || (id === "ui" && substitutes.includes("ui-ready"))) continue;
         if (node.id === "test-report" || node.id === "retest" || node.id === "automation-test-prep") continue;
+        if (id === "criteria" && inputs.includes("requirements.json")) continue;
+        if ((id === "flow" || id === "design") && substitutes.includes("design-spec.json")) continue;
         warnings.set(node.id, "รอ " + parent.taskName);
         break;
       }
@@ -138,13 +144,22 @@ const legacyIds: Record<string, string> = {
 
 export function migrateWorkflow(value: unknown): WorkflowConfig {
   if (validWorkflow(value)) return value;
-  const old = value as WorkflowConfig;
-  if (!old?.dependencies?.functional || !Array.isArray(old.disabled)) throw new Error("Invalid stored workflow");
-  const config = defaultWorkflow();
+  const old = value as Partial<WorkflowConfig> | null;
+  const dependencies = old?.dependencies;
+  if (!old || !dependencies ||
+      !(Array.isArray(dependencies.functional) || Array.isArray(dependencies["functional-test"])) ||
+      !Array.isArray(old.disabled) || typeof old.configVersion !== "number" ||
+      !Number.isSafeInteger(old.configVersion) || old.configVersion < 0 ||
+      !old.positions || typeof old.positions !== "object") {
+    throw new Error("Invalid stored workflow");
+  }
+  const oldDisabled = old.disabled;
+  const oldPositions = old.positions;
+  const config = defaultWorkflow(old.qa);
   config.configVersion = old.configVersion;
-  const prior = new Set(Object.keys(old.dependencies).map(id => legacyIds[id] ?? id));
-  config.disabled = TASKS.filter(t => !prior.has(t.id) || old.disabled.some(id => (legacyIds[id] ?? id) === t.id)).map(t => t.id);
-  for (const [key, position] of Object.entries(old.positions)) {
+  const prior = new Set(Object.keys(dependencies).map(id => legacyIds[id] ?? id));
+  config.disabled = TASKS.filter(t => !prior.has(t.id) || oldDisabled.some(id => (legacyIds[id] ?? id) === t.id)).map(t => t.id);
+  for (const [key, position] of Object.entries(oldPositions)) {
     const id = legacyIds[key] ?? key;
     if (taskById.has(id)) config.positions[id] = position;
   }

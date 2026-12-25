@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { isRoleEnabled, loadTeamConfig } from "../../orchestrator/config";
 import { ROLE_KEYS } from "../../orchestrator/types";
 import { workflowStagesFor } from "../../orchestrator/workflow-engine";
 import { REQUIREMENT_FILE, REQUIREMENT_RUN_SNAPSHOT, type ProjectInfo, type RequirementRunSnapshot } from "@/data/projects";
@@ -16,7 +15,6 @@ import { readRequirement, validateRequirementContent, WorkspaceError } from "./w
 import { getWorkflow } from "./project-workflow";
 import { TASKS, taskWarnings } from "@/data/workflow";
 import { QA_TASKS, qaInScope } from "@/data/qa";
-import { isExecutableInPhase } from "../../orchestrator/config";
 
 const runFile = promisify(execFile);
 const LAUNCH_TIMEOUT_MS = 30_000;
@@ -141,15 +139,12 @@ export async function startProjectRun(project: ProjectInfo) {
   if (!path.isAbsolute(project.path)) throw new WorkspaceError("โปรเจกต์นี้ยังไม่มีโฟลเดอร์", 409);
   const requirement = path.join(project.path, REQUIREMENT_FILE);
   const team = getTeamConfig(project.id);
-  const globalTeam = await loadTeamConfig();
-  const stages = workflowStagesFor(ROLE_KEYS.filter((role) =>
-    team?.enabled[role] && isRoleEnabled(globalTeam, role),
-  ));
+  const stages = workflowStagesFor(ROLE_KEYS.filter(role => team?.enabled[role]), true);
   const workflow = getWorkflow(project.id);
   const selected = stages.filter((stage) => stage.role !== "tester" && TASKS.some((task) => task.stage === stage.id && !workflow.disabled.includes(task.id)));
   const hasDev = stages.some((stage) => ["frontend", "backend"].includes(stage.role));
   const qa = stages.some((stage) => stage.role === "tester") && QA_TASKS.some((task) =>
-    !workflow.disabled.includes(task.id) && qaInScope(task.id, isExecutableInPhase("tester"), hasDev, workflow.qa));
+    !workflow.disabled.includes(task.id) && qaInScope(task.id, true, hasDev, workflow.qa));
   if (!stages.length) throw new WorkspaceError("เปิดใช้งาน Agent ที่รันได้ใน Configure Team ก่อนเริ่มรอบงาน", 409);
   if (!selected.length && !qa) throw new WorkspaceError("เปิด Task ที่รันได้ใน Workflow ก่อนเริ่มรอบงาน", 409);
   const snapshot = await withRequirementLock(project.id, async (): Promise<RequirementRunSnapshot> => {
@@ -177,6 +172,7 @@ export async function startProjectRun(project: ProjectInfo) {
       workflow,
       before: baseline && previous ? {
         version: previous, content: baseline.content, report: baseline.report, artifacts: baseline.artifacts,
+        baHandoff: baseline.content === content ? baseline.baHandoff : undefined,
       } : undefined,
     };
   });

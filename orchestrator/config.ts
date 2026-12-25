@@ -32,14 +32,12 @@ const DEFAULT_BUDGET: RoleBudget = {
 };
 
 /**
- * Phase 1–2 ได้รับอนุมัติให้ execute จริงเฉพาะ BA/SA
- * role อื่นมี definition, permission และ context contract พร้อม แต่ยังไม่ execute
- * เปลี่ยนขอบเขตภายหลังได้ด้วย env: AGENT_EXECUTABLE_ROLES=ba,sa,backend
- * (การขยายขอบเขตต้องได้รับอนุมัติก่อน)
+ * BA/SA, Backend, and Tester are approved for execution by default.
+ * Other roles can be enabled explicitly with AGENT_EXECUTABLE_ROLES.
  */
 function resolveExecutableRoles(): readonly RoleKey[] {
   const raw = process.env.AGENT_EXECUTABLE_ROLES;
-  if (!raw) return ["ba", "sa"];
+  if (!raw) return ["ba", "sa", "backend", "tester"];
   if (raw.trim().toLowerCase() === "all") return ROLE_KEYS;
   const parts = raw.split(",").map((item) => item.trim().toLowerCase()).filter(Boolean);
   const invalid = parts.filter((item) => !(ROLE_KEYS as readonly string[]).includes(item));
@@ -51,9 +49,8 @@ function resolveExecutableRoles(): readonly RoleKey[] {
 
 export const EXECUTABLE_ROLES: readonly RoleKey[] = resolveExecutableRoles();
 
-export function isExecutableInPhase(role: RoleKey, stageId?: string): boolean {
-  // A selected Tester can prepare cases without any execution tools by default.
-  if (role === "tester" && stageId === "test-plan" && !process.env.AGENT_EXECUTABLE_ROLES) return true;
+export function isExecutableInPhase(role: RoleKey, _stageId?: string): boolean {
+  if (role === "tester" && _stageId === "test-plan" && !EXECUTABLE_ROLES.includes("tester")) return true;
   return EXECUTABLE_ROLES.includes(role);
 }
 

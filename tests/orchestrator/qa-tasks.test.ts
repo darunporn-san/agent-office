@@ -3,13 +3,15 @@ import assert from "node:assert/strict";
 import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
-import { QA_TASKS, qaById, defaultQaTasks } from "../../src/data/qa.ts";
-import { defaultWorkflow, migrateWorkflow, validWorkflow, taskWarnings } from "../../src/data/workflow.ts";
+import { QA_TASKS, qaById, defaultQaTasks, qaInScope } from "../../src/data/qa.ts";
+import { defaultWorkflow, migrateWorkflow, validWorkflow, taskWarnings, TASKS } from "../../src/data/workflow.ts";
+import { ROLE_KEYS } from "../../orchestrator/types.ts";
 import { aggregateQa, qaInputs, qaPath, storeQaArtifact } from "../../orchestrator/qa-tasks.ts";
 import type { AgentRunRequest, AgentRunResult, Handoff } from "../../orchestrator/types.ts";
 
 test("registry has 20 unique tasks, mode defaults and legacy switches", () => {
   assert.equal(qaById.size, 20);
+  assert.ok(qaById.get("test-report")!.dependencies.includes("ui-test"));
   assert.ok(defaultQaTasks("frontend-only").includes("accessibility-test"));
   assert.ok(!defaultQaTasks("api-only").includes("ui-test"));
   const current = defaultWorkflow();
@@ -20,7 +22,42 @@ test("registry has 20 unique tasks, mode defaults and legacy switches", () => {
   assert.ok(migrated.disabled.includes("functional-test-cases"));
   assert.ok(migrated.disabled.includes("accessibility-test"));
   assert.equal(migrated.positions["functional-test-cases"].x, 23);
+  const previous = defaultWorkflow({ mode: "full-stack", projectType: "existing" });
+  previous.dependencies["test-report"] = ["regression", "retest", "e2e-test", "functional-test"];
+  previous.disabled = [...previous.disabled, "ui-test"];
+  previous.positions["ui-test"] = { x: 25, y: 35 };
+  const migratedPrevious = migrateWorkflow(previous);
+  assert.deepEqual(migratedPrevious.qa, previous.qa);
+  assert.ok(migratedPrevious.dependencies["test-report"].includes("ui-test"));
+  assert.ok(migratedPrevious.disabled.includes("ui-test"));
+  assert.deepEqual(migratedPrevious.positions["ui-test"], previous.positions["ui-test"]);
   assert.equal(taskWarnings(current, new Set(["ba"])).size, 0);
+});
+
+test("all team roles have unique canvas positions and Tester can run without Reviewer", () => {
+  const workflow = defaultWorkflow();
+  assert.deepEqual(new Set(TASKS.map(task => task.agentId)), new Set(ROLE_KEYS));
+  assert.equal(new Set(Object.values(workflow.positions).map(point => point.x + ":" + point.y)).size, TASKS.length);
+  assert.ok(QA_TASKS.every(task => !task.dependencies.includes("review") && !task.dependencies.includes("security")));
+  const enabled = new Set(ROLE_KEYS.filter(role => role !== "reviewer"));
+  assert.equal(taskWarnings(workflow, enabled).size, 0);
+  const inputs = {
+    "backend-result.json": JSON.stringify({ testableBuild: true, integratedComponents: true, integratedBuild: true, targetBuild: "build-1" }),
+    "functional-test-cases.json": "cases", "integration-test-cases.json": "cases", "e2e-test-cases.json": "cases",
+    "tracking-spec": "tracking", "regression-scope": "scope",
+  };
+  for (const id of ["functional-test", "integration-test", "e2e-test", "analytics-test", "regression"]) {
+    assert.deepEqual(qaInputs(qaById.get(id)!, undefined, {}, inputs, true, {}).missing, []);
+  }
+  const withoutBuild = { ...inputs, "backend-result.json": JSON.stringify({ testableBuild: false }) };
+  assert.ok(qaInputs(qaById.get("functional-test")!, undefined, {}, withoutBuild, true, {}).missing.includes("testable-build"));
+});
+
+test("retest can use an approved external bug fix", () => {
+  const qaOnly = { mode: "qa-only" as const, projectType: "existing" as const };
+  assert.equal(qaInScope("retest", true, false, qaOnly), false);
+  assert.equal(qaInScope("retest", true, true, qaOnly), true);
+  assert.equal(qaInScope("retest", true, false, { ...qaOnly, approved: { "bug-fix": "fix-1" } }), true);
 });
 
 test("approved inputs are scoped to the task and missing dependencies block it", () => {
@@ -38,9 +75,66 @@ test("report does not promote missing, skipped or unmapped cases to PASS", () =>
   const inputs = { "execution-results": JSON.stringify(results), "acceptance-criteria": "AC-01" };
   assert.equal(aggregateQa(inputs, {}, ["api-test"]).verdict, "PASS");
   assert.equal(aggregateQa(inputs, {}, ["api-test", "ui-test"]).verdict, "BLOCKED");
+  const withUi = aggregateQa({
+    ...inputs,
+    "execution-results": JSON.stringify({ ...results, "ui-test": {
+      status: "PASS", data: { acceptanceCriteriaIds: ["AC-01"] },
+    } }),
+  }, {}, ["api-test", "ui-test"]);
+  assert.equal(withUi.verdict, "PASS");
+  assert.deepEqual(withUi.coverage.map(item => item.taskId), ["api-test", "ui-test"]);
   assert.equal(aggregateQa({ ...inputs, "acceptance-criteria": "AC-02" }, {}, ["api-test"]).verdict, "BLOCKED");
   assert.equal(aggregateQa(inputs, { "ui-test": { taskId: "ui-test", status: "skipped", summary: "" } },
     ["api-test", "ui-test"]).verdict, "BLOCKED");
+});
+
+test("test report inputs omit redundant execution metadata but preserve result evidence", () => {
+  const payload = {
+    projectId: "demo",
+    runId: "qa-run",
+    requirementVersion: "1.0.0",
+    category: "execution",
+    sourceArtifactVersions: { "api-test-cases.json": "a".repeat(64) },
+    targetBuild: "build-1",
+    environment: "staging",
+    testScope: "API Testing",
+    status: "PASS",
+    evidenceReferences: ["cmd-1"],
+    data: { acceptanceCriteriaIds: ["AC-01"], cases: [{ id: "TC-01", status: "PASS" }] },
+  };
+  const apiTest: Handoff = {
+    projectId: "demo",
+    requirementId: "req-1",
+    requirementVersion: "1.0.0",
+    runId: "qa-run",
+    taskId: "api-test",
+    agent: "tester",
+    status: "completed",
+    summary: "API test completed",
+    artifacts: [{
+      name: "api-test-report.json",
+      path: ".agent-office/artifacts/qa/qa-run/api-test/0/api-test-report.json",
+      mediaType: "application/json",
+      content: JSON.stringify(payload),
+    }],
+    changedFiles: [],
+    acceptanceCriteria: [],
+    blockers: [],
+    openQuestions: [],
+    nextActions: [],
+  };
+  const result = qaInputs(qaById.get("test-report")!, undefined, { "api-test": apiTest }, {}, true, {});
+  assert.deepEqual(JSON.parse(result.inputs["execution-results"]), {
+    "api-test": {
+      category: "execution",
+      targetBuild: "build-1",
+      environment: "staging",
+      testScope: "API Testing",
+      status: "PASS",
+      evidenceReferences: ["cmd-1"],
+      data: { acceptanceCriteriaIds: ["AC-01"], cases: [{ id: "TC-01", status: "PASS" }] },
+    },
+  });
 });
 
 function handoff(req: AgentRunRequest, data: Record<string, unknown>): Handoff {
@@ -72,13 +166,19 @@ test("QA-only dispatch runs independent planning tasks concurrently with isolate
   await writeFile(requirementPath, content);
   await writeFile(requirementSnapshotPath, JSON.stringify({ workflow, content, version: 1, projectId: "demo" }));
   const paths: string[] = [];
+  const taskIds: string[] = [];
   let active = 0, peak = 0;
+  const planning = Promise.withResolvers<void>();
   const result = await runWorkflow({ runId: "qa-demo", requirementPath, requirementSnapshotPath, roles: ["tester"] },
     { info() {}, warn() {}, error() {} }, undefined, async (req): Promise<AgentRunResult> => {
       active++;
       peak = Math.max(active, peak);
       paths.push(req.runDir);
-      await new Promise(resolve => setTimeout(resolve, 80));
+      taskIds.push(req.taskId);
+      if (req.taskId.endsWith("-test-cases")) {
+        if (active === 2) planning.resolve();
+        await planning.promise;
+      }
       active--;
       const executing = req.taskId === "api-test";
       const output = handoff(req, executing ? { verdict: "PASS", acceptanceCriteriaIds: ["AC-01"] } : { cases: ["AC-01"] });
@@ -92,11 +192,14 @@ test("QA-only dispatch runs independent planning tasks concurrently with isolate
   assert.equal(result.status, "completed", result.message);
   assert.equal(result.stages.signoff.status, "completed");
   assert.equal(peak, 2);
-  assert.equal(new Set(paths).size, 4);
+  assert.equal(new Set(paths).size, 3);
+  assert.ok(!taskIds.includes("test-report"), "Test Report must not call an LLM");
   const artifact = result.handoffs["api-test"].artifacts[0];
   const report = JSON.parse(await readFile(path.join(result.runDir, artifact.path), "utf8"));
   assert.equal(report.projectId, "demo");
   assert.deepEqual(report.evidenceReferences, ["cmd1"]);
   assert.ok(report.sourceArtifactVersions["api-ready"]);
+  const testReport = result.handoffs["test-report"].artifacts[0];
+  assert.equal(JSON.parse(testReport.content!).data.verdict, "PASS");
   await assert.rejects(storeQaArtifact(result.runDir, result.handoffs["api-test"], 0, {}, "demo"), /EEXIST|verdict/);
 });

@@ -1,5 +1,5 @@
 import type { Activity, Agent } from "./types";
-import { qaById } from "./qa";
+import { qaById } from "./qa.ts";
 import type { UsageSummary } from "@/lib/usage";
 
 export interface RunStage {
@@ -8,14 +8,17 @@ export interface RunStage {
   status: "completed" | "failed";
   summary: string;
   at: string;
+  startedAt?: string;
 }
 
 export interface ActiveStage {
   name: string;
   role: string;
+  startedAt?: string;
 }
 
 export interface RunState {
+  startedAt?: string;
   workflow?: { configVersion: number; disabled: string[] };
   mode?: string;
   finished: boolean;
@@ -61,6 +64,21 @@ export type { UsageSummary };
 
 const clock = (iso: string) => new Date(iso).toLocaleTimeString("th-TH", { hour12: false });
 
+function formatDuration(startedAt: string | undefined, endedAt: string | number): string | null {
+  if (!startedAt) return null;
+  const start = Date.parse(startedAt);
+  const end = typeof endedAt === "number" ? endedAt : Date.parse(endedAt);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  const totalMinutes = Math.floor(Math.max(0, end - start) / 60_000);
+  if (totalMinutes === 0) return "น้อยกว่า 1 นาที";
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours === 0) return `${totalMinutes.toLocaleString()} นาที`;
+  return minutes === 0
+    ? `${hours.toLocaleString()} ชม.`
+    : `${hours.toLocaleString()} ชม. ${minutes.toLocaleString()} นาที`;
+}
+
 export function activeOf(state: RunState): ActiveStage[] {
   return state.active ?? (state.current ? [state.current] : []);
 }
@@ -81,13 +99,18 @@ export function applyRun(agent: Agent, state: RunState): Agent {
 }
 
 export function runActivities(state: RunState): Activity[] {
-  const rows: Activity[] = state.stages.map((stage, index) => ({
-    id: index + 1,
-    agent: stage.role,
-    message: `${stage.name}: ${stage.summary}`,
-    time: clock(stage.at),
-    tone: stage.status === "failed" ? "warning" : "success",
-  }));
+  const rows: Activity[] = state.stages.map((stage, index) => {
+    const startedAt = stage.startedAt ?? (stage.name === "01-ba" ? state.startedAt : undefined);
+    const duration = formatDuration(startedAt, stage.at);
+    return {
+      id: index + 1,
+      agent: stage.role,
+      message: `${stage.name}: ${stage.summary}`,
+      ...(duration ? { duration: `ใช้เวลา ${duration}` } : {}),
+      time: clock(stage.at),
+      tone: stage.status === "failed" ? "warning" : "success",
+    };
+  });
 
   if (state.awaitingApproval) {
     rows.push({
@@ -99,10 +122,13 @@ export function runActivities(state: RunState): Activity[] {
     });
   }
   for (const item of activeOf(state)) {
+    const startedAt = item.startedAt ?? (item.name === "01-ba" ? state.startedAt : undefined);
+    const duration = formatDuration(startedAt, Date.now());
     rows.push({
       id: rows.length + 1,
       agent: item.role,
       message: `${item.name}: กำลังทำงาน...`,
+      ...(duration ? { duration: `ทำงานมา ${duration}` } : {}),
       time: "ตอนนี้",
       tone: "info",
     });

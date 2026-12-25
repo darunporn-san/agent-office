@@ -84,6 +84,7 @@ Implement เฉพาะ Assigned Backend Task ตาม API Contract ที่
 ### Artifact Requirements
 
 - `backend-result.json`: task reference, AC mapping, changed files, API/DB changes, migration references, test results, evidence และ unresolved issues ตาม Handoff Schema
+- ส่ง `targetBuild`, `apiReady`, `testableBuild`, `integratedComponents` และ `integratedBuild` ตามหลักฐานจริง เพื่อให้ Tester ใช้ต่อได้เมื่อไม่มี Reviewer
 - ระบุ migration prerequisites และ rollback limitations เมื่อเกี่ยวข้อง
 - ไม่สร้าง Git reference หรือ test evidence ปลอม; หาก schema ไม่พร้อม ให้รายงาน blocker
 

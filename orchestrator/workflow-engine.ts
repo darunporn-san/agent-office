@@ -16,6 +16,7 @@ import {
 import { isExecutableInPhase, isRoleEnabled, loadRoles } from "./config.ts";
 import { buildContext, composePrompt } from "./context-builder.ts";
 import { runChatGptAgent } from "./chatgpt-ba-runner.ts";
+import { parseBaHandoff } from "./ba-handoff.ts";
 import { runOpenAiBa } from "./openai-ba-runner.ts";
 import {
   artifactsDir,
@@ -23,6 +24,7 @@ import {
   contextDir,
   handoffsDir,
   officeDir,
+  SCHEMA_FILE,
   resolveRunDir,
 } from "./paths.ts";
 import { publishProjectOutputs } from "./project-output.ts";
@@ -30,7 +32,7 @@ import { budgetWarnings, readExecutions, recordExecution, summarizeUsage } from 
 import type { Handoff, RoleKey, StageRecord, WorkflowOptions } from "./types.ts";
 import { ROLE_LABELS } from "./types.ts";
 import { affectedRoles, parseObject } from "./role-context.ts";
-import { QA_TASKS, qaById, qaInScope } from "../src/data/qa.ts";
+import { QA_TASKS, qaById, qaInScope, buildInputs } from "../src/data/qa.ts";
 import { aggregateQa, qaInputs, qaPath, storeQaArtifact, type Inputs, type QaTask } from "./qa-tasks.ts";
 import { TASKS, taskWarnings, validWorkflow } from "../src/data/workflow.ts";
 
@@ -111,8 +113,8 @@ const STAGES: StageDefinition[] = [
   { id: "report", stateStage: "08-report", role: "tester", dependsOn: ["test"], optional: true },
 ];
 
-export function workflowStagesFor(roles: readonly RoleKey[]) {
-  const available = STAGES.filter((stage) => roles.includes(stage.role) && isExecutableInPhase(stage.role, stage.id));
+export function workflowStagesFor(roles: readonly RoleKey[], projectTeam = false) {
+  const available = STAGES.filter((stage) => roles.includes(stage.role) && (projectTeam || isExecutableInPhase(stage.role, stage.id)));
   if (available.some((stage) => stage.parallelGroup === "development" && stage.role !== "tester")) return available;
   return available.filter((stage) => stage.id === "ba" || stage.parallelGroup === "planning" || stage.id === "devops");
 }
@@ -238,15 +240,17 @@ export async function runWorkflow(
   const requestedRoles = new Set(options.roles);
   let impact: Set<RoleKey> | undefined;
   const previousArtifacts = snapshot?.before?.artifacts;
-  const selected = workflowStagesFor(options.roles.filter((role) => isRoleEnabled(team, role)));
+  const projectTeam = !!snapshot?.projectId;
+  const enabled = (role: RoleKey) => projectTeam || isRoleEnabled(team, role);
+  const selected = workflowStagesFor(options.roles.filter(enabled), projectTeam);
   const workflow = snapshot?.workflow;
   if (workflow && !validWorkflow(workflow)) throw new Error("Invalid workflow configuration");
   const disabled = new Set(workflow?.disabled);
-  const qaEnabled = workflow && requestedRoles.has("tester") && isRoleEnabled(team, "tester") &&
-    isExecutableInPhase("tester", "test-plan");
+  const qaEnabled = workflow && requestedRoles.has("tester") && enabled("tester") &&
+    (projectTeam || isExecutableInPhase("tester", "test-plan"));
   const hasDev = selected.some(stage => stage.role === "backend" || stage.role === "frontend");
   const qaTasks = qaEnabled ? QA_TASKS.filter(task => !disabled.has(task.id) &&
-    qaInScope(task.id, isExecutableInPhase("tester"), hasDev, workflow.qa)) : [];
+    qaInScope(task.id, projectTeam || isExecutableInPhase("tester"), hasDev, workflow.qa)) : [];
   if (workflow?.qa?.approved && workflow.qa.requirementVersion !== snapshot?.version) throw Error("Invalid approved artifact version");
   const stageTasks = (stage: StageDefinition) => TASKS.filter((task) => task.stage === stage.id);
   const isRequested = (stage: StageDefinition) => (workflow || !["report", "devops"].includes(stage.id)) &&
@@ -274,6 +278,7 @@ export async function runWorkflow(
   const dependenciesMet = (stage: StageDefinition): { ok: boolean; reason?: string } => {
     for (const dependency of stage.dependsOn) {
       const upstream = stageById.get(dependency)!;
+      if (dependency === "review" && !isRequested(upstream)) continue;
       if (workflow && !isRequested(upstream) && stageTasks(stage).every((task) => !warnings?.has(task.id))) continue;
       if (!isRequested(upstream) && (dependency === "ux-ui" || dependency === "frontend" || dependency === "backend")) continue;
       const record = stages[dependency];
@@ -308,7 +313,7 @@ export async function runWorkflow(
     const qaTask = qaData && qaById.get(stage.id);
     const taskId = qaTask ? qaTask.id : `${recordKey}-${label.toLowerCase().replace(/[^a-z0-9]/g, "")}`;
     const requested = requestedRoles.has(role);
-    const phaseBlocked = !isExecutableInPhase(role, qaTask?.taskCategory === "planning" ? "test-plan" : stage.id);
+    const phaseBlocked = !projectTeam && !isExecutableInPhase(role, qaTask?.taskCategory === "planning" ? "test-plan" : stage.id);
 
     if (role !== "ba" && impact && !impact.has(role)) {
       stages[recordKey] = { taskId, status: "skipped", summary: "Impact Analysis ไม่พบผลกระทบต่อบทบาทนี้" };
@@ -320,7 +325,7 @@ export async function runWorkflow(
       return;
     }
 
-    if (phaseBlocked || !requested || !isRoleEnabled(team, role)) {
+    if (phaseBlocked || !requested || !enabled(role)) {
       const reason = phaseBlocked
         ? `role ${role} ยังไม่เปิด execute ในขอบเขต Phase 1–2 (BA/SA เท่านั้น)`
         : !requested
@@ -399,7 +404,7 @@ export async function runWorkflow(
       }
     }
     if (!context.inputs.designSpec && (stage.id === "frontend" ||
-        (stage.id === "test-cases" && requestedRoles.has("ux-ui") && isExecutableInPhase("ux-ui")))) {
+        (stage.id === "test-cases" && requestedRoles.has("ux-ui") && (projectTeam || isExecutableInPhase("ux-ui"))))) {
       stages[recordKey] = { taskId, status: "blocked", summary: "รอ UI Spec จาก UX/UI" };
       return;
     }
@@ -442,7 +447,21 @@ export async function runWorkflow(
     let handoff: Handoff | null = null;
     let result: Awaited<ReturnType<typeof runChatGptAgent>> | null = null;
 
-    for (let attempt = 0; attempt <= maxRetry; attempt += 1) {
+    const prior = snapshot?.before?.baHandoff;
+    if (role === "ba" && projectTeam && !options.force && usesChatGpt && reusable && prior &&
+        prior.requirementVersion === requirementVersion && prior.requirementId === requirementId &&
+        prior.artifacts?.[0]?.content === reusable[BA_REQUIREMENTS_JSON] &&
+        stageTasks(stage).every(task => !disabled.has(task.id))) {
+      const schema = JSON.parse(await readFile(SCHEMA_FILE, "utf8"));
+      const parsed = parseBaHandoff(JSON.stringify({ ...prior, runId: options.runId }), schema, {
+        runId: options.runId, taskId, role, runDir,
+      });
+      if (parsed.handoff?.status === "completed") {
+        handoff = { ...parsed.handoff, summary: `ใช้ผล BA จากรอบ ${prior.runId} · Requirement ตรงกัน` };
+      }
+    }
+
+    for (let attempt = 0; !handoff && attempt <= maxRetry; attempt += 1) {
       if (signal?.aborted) {
         lastError = "workflow cancelled";
         break;
@@ -456,18 +475,54 @@ export async function runWorkflow(
         runId: options.runId,
         runDir: workDir,
         taskId,
-        prompt: composePrompt(context, usesChatGpt) + (qaFile ? "\nArtifact path: " + qaFile : ""),
-        systemPrompt: context.systemPrompt,
+        prompt: qaTask?.id === "test-report" ? "" :
+          composePrompt(context, usesChatGpt) + (qaFile ? "\nArtifact path: " + qaFile : ""),
+        systemPrompt: qaTask?.id === "test-report" ? "" : context.systemPrompt,
         model,
         tools: qaTask ? (qaTask.taskCategory === "planning" || qaTask.id === "test-report" ? "" : "Read,Bash")
           : ["test-plan", "test-cases", "report", "devops"].includes(stage.id) ? "" : profile.tools.join(","),
-        sessionId: crypto.randomUUID(),
+        sessionId: qaTask?.id === "test-report" ? "" : crypto.randomUUID(),
         timeoutMs: profile.budget.timeoutMs,
         attempt,
       };
 
-      result = await runAgent(request, { signal });
-      await recordExecution(runDir, result);
+      if (qaTask?.id === "test-report") {
+        const now = new Date().toISOString();
+        const report = aggregateQa(qaData!, stages, qaTasks.map(task => task.id));
+        result = {
+          request,
+          startedAt: now,
+          finishedAt: now,
+          exitCode: null,
+          status: "completed",
+          cli: null,
+          handoff: {
+            projectId: snapshot?.projectId ?? "agent-office",
+            requirementId,
+            requirementVersion,
+            runId: options.runId,
+            taskId,
+            agent: "tester",
+            status: "completed",
+            summary: "Test Report aggregated locally from QA artifacts (no LLM call).",
+            artifacts: [{
+              name: qaTask.outputArtifacts[0],
+              path: qaFile!,
+              mediaType: "application/json",
+              content: JSON.stringify(report),
+            }],
+            changedFiles: [],
+            acceptanceCriteria: [],
+            blockers: [],
+            openQuestions: [],
+            nextActions: [],
+          },
+          validationErrors: [],
+        };
+      } else {
+        result = await runAgent(request, { signal });
+      }
+      if (qaTask?.id !== "test-report") await recordExecution(runDir, result);
 
       if (result.status === "completed" && result.handoff) {
         if (qaTask) {
@@ -483,9 +538,6 @@ export async function runWorkflow(
                   output.evidenceReferences = commands.map(item => item.id);
                   result.handoff.artifacts[0].content = JSON.stringify(output);
                 }
-              }
-              if (qaTask.id === "test-report" && result.handoff.artifacts[0]) {
-                result.handoff.artifacts[0].content = JSON.stringify(aggregateQa(qaData!, stages, qaTasks.map(t => t.id)));
               }
               await storeQaArtifact(runDir, result.handoff, attempt, qaData!, snapshot?.projectId ?? "agent-office", workflow?.qa);
             } catch (error) {
@@ -623,6 +675,11 @@ export async function runWorkflow(
   const dispatchQa = (task: QaTask) => {
     const dependencies = task.dependencies.map(id => TASKS.find(node => node.id === id)?.stage ?? id);
     const waits = dependencies.map(id => running.get(id) ?? qaRuns.get(id));
+    if (task.requiredArtifacts.some(key => buildInputs.includes(key))) {
+      for (const id of ["frontend", "backend", "review"]) {
+        if (running.has(id)) waits.push(running.get(id));
+      }
+    }
     if (task.id === "automation-test-prep") waits.push(...qaRuns.values());
     if (task.taskCategory === "completion") waits.push(...qaRuns.values());
     const promise = Promise.all(waits).then(async () => {
@@ -658,7 +715,8 @@ export async function runWorkflow(
       await executeStage(stage);
     }
 
-    if (stage.id === "ba" && stages.ba?.status === "completed" && previousRequirements && !options.force) {
+    if (stage.id === "ba" && stages.ba?.status === "completed" && previousRequirements && !options.force &&
+        snapshot?.before?.content !== requirement) {
       const report = handoffs["ba-ba"]?.artifacts.find((item) => item.name === BA_REQUIREMENTS_JSON);
       impact = affectedRoles(report?.content ?? null);
     }
@@ -737,7 +795,8 @@ export async function runWorkflow(
       (!stages.regression || stages.regression.status === "completed")) {
     await executeStage(reportStage);
   }
-  if (stages.regression?.status === "completed" && stages.test?.status === "completed" && stages.review?.status === "completed" &&
+  if (stages.regression?.status === "completed" && stages.test?.status === "completed" &&
+      (!isRequested(stageById.get("review")!) || stages.review?.status === "completed") &&
       (!reportStage || !isRequested(reportStage) || stages.report?.status === "completed")) {
     const taskId = "qa-sign-off";
     const summary = "QA Sign-off / Completed";

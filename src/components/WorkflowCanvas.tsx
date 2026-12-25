@@ -6,7 +6,7 @@ import type { RunState } from "@/data/run";
 import { activeOf } from "@/data/run";
 import {
   autoLayout, defaultWorkflow, HEIGHT, TASKS, taskById, taskWarnings, WIDTH, WORLD,
-  type Point, type WorkflowConfig,
+  type Point, type Task, type WorkflowConfig,
 } from "@/data/workflow";
 import "./workflow.css";
 import { qaById, qaInScope, defaultQaTasks, qaInputNames, type QaMode, type QaSettings } from "@/data/qa";
@@ -20,6 +20,61 @@ const icons: Record<string, string> = {
   ba: "▤", sa: "▦", "ux-ui": "◫", backend: "⌘", frontend: "‹/›", reviewer: "◇", tester: "⚗", devops: "⚙",
 };
 const clamp = (value: number, max: number) => Math.max(0, Math.min(max, value));
+
+// Lay out the visible graph independently of saved positions in the full canvas.
+function filteredLayout(nodes: Task[]): Record<string, Point> {
+  const columns: Task[][] = [];
+  const depth = new Map<string, number>();
+  const children = new Map<string, string[]>();
+  for (const node of nodes) {
+    const parents = node.dependencies.filter(id => depth.has(id));
+    const column = Math.max(0, ...parents.map(id => depth.get(id)! + 1));
+    depth.set(node.id, column);
+    (columns[column] ??= []).push(node);
+    for (const parent of parents) {
+      const list = children.get(parent) ?? [];
+      list.push(node.id);
+      children.set(parent, list);
+    }
+  }
+
+  const positions: Record<string, Point> = {};
+  const rowGap = HEIGHT + 48;
+  for (let index = columns.length - 1; index >= 0; index--) {
+    const column = columns[index].sort((a, b) => a.lane - b.lane);
+    const targets = column.map((node, row) => {
+      const next = children.get(node.id) ?? [];
+      if (!next.length) return (row - (column.length - 1) / 2) * rowGap;
+      const ys = next.map(id => positions[id].y);
+      return (Math.min(...ys) + Math.max(...ys)) / 2;
+    });
+    // Keep each branch centered while leaving room between adjacent cards.
+    const rows = targets.map((target, row) => target - row * rowGap);
+    for (let row = 1; row < rows.length; row++) rows[row] = Math.max(rows[row], rows[row - 1]);
+    const shift = (targets.reduce((sum, y) => sum + y, 0) -
+      rows.reduce((sum, y, row) => sum + y + row * rowGap, 0)) / column.length;
+    column.forEach((node, row) => {
+      positions[node.id] = { x: index * (WIDTH + 64), y: rows[row] + row * rowGap + shift };
+    });
+  }
+  return positions;
+}
+const panAxis = (value: number, viewportSize: number, contentSize: number) => {
+  const space = viewportSize - contentSize;
+  return space >= 0 ? space / 2 : Math.max(space, Math.min(0, value));
+};
+
+function visibleBounds(ids: string[], positions: Record<string, Point>) {
+  if (!ids.length) return { width: 1, height: 1, x: 0, y: 0 };
+  const points = ids.map(id => positions[id]);
+  const x = Math.min(...points.map(point => point.x)) - 24;
+  const y = Math.min(...points.map(point => point.y)) - 24;
+  return {
+    x, y,
+    width: Math.max(...points.map(point => point.x)) + WIDTH + 24 - x,
+    height: Math.max(...points.map(point => point.y)) + HEIGHT + 24 - y,
+  };
+}
 type Drag = { id?: string; origin: Point; start: Point; moved: boolean };
 
 export function WorkflowCanvas({ projectId, team, state, visible, onDirty }: {
@@ -41,6 +96,8 @@ export function WorkflowCanvas({ projectId, team, state, visible, onDirty }: {
   const [message, setMessage] = useState("");
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [onlyEnabled, setOnlyEnabled] = useState(false);
+  const [size, setSize] = useState({ width: 0, height: 0 });
   const viewport = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
   const url = "/api/projects/" + encodeURIComponent(projectId) + "/workflow";
@@ -61,32 +118,38 @@ export function WorkflowCanvas({ projectId, team, state, visible, onDirty }: {
     return () => controller.abort();
   }, [url]);
 
-  function fit() {
-    const box = viewport.current;
-    if (!box) return;
-    const scale = Math.min(box.clientWidth / WORLD.width, box.clientHeight / WORLD.height);
-    setZoom(scale);
-    setOffset({ x: (box.clientWidth - WORLD.width * scale) / 2, y: (box.clientHeight - WORLD.height * scale) / 2 });
-  }
-
   useEffect(() => {
-    if (visible && config && viewport.current) {
-      const scale = Math.min(0.95, viewport.current.clientHeight / WORLD.height);
-      setZoom(scale);
-      setOffset({ x: 0, y: 0 });
-    }
+    const box = viewport.current;
+    if (!visible || !config || !box) return;
+    const observer = new ResizeObserver(() => setSize({ width: box.clientWidth, height: box.clientHeight }));
+    observer.observe(box);
+    return () => observer.disconnect();
   }, [visible, !!config]);
+
+  const [fitMode, setFitMode] = useState(false);
+  useEffect(() => {
+    if (!visible) return;
+    setFitMode(onlyEnabled);
+    setOffset({ x: 0, y: 0 });
+    setZoom(Math.min(0.95, size.height / WORLD.height) || 1);
+  }, [visible, onlyEnabled, size.height]);
 
   if (!config) return <p className="office-note">{message || "กำลังโหลด Workflow…"}</p>;
   const agents = new Map(team.map((member) => [member.key, member]));
   const enabled = new Set(team.filter((member) => member.enabled).map((member) => member.key));
-  const warnings = taskWarnings(config, enabled, inputs);
-  const available = team.filter((member) => member.enabled && member.available);
+  const available = team.filter((member) => member.enabled);
+  const warnings = taskWarnings(config, new Set(available.map(member => member.key)), inputs);
   const development = available.some((member) => ["backend", "frontend"].includes(member.key));
   const inScope = (id: string) => {
     const node = taskById.get(id)!;
     const agent = available.find((member) => member.key === node.agentId);
-    return !!agent && (node.agentId !== "tester" || qaInScope(id, !!agent.canExecuteTests, development, config.qa));
+    return !!agent && (node.agentId !== "tester" || qaInScope(id, true, development, config.qa));
+  };
+  const qaScopeBlocked = (id: string) => {
+    const node = taskById.get(id)!;
+    const task = qaById.get(id);
+    if (node.agentId !== "tester" || (task?.taskCategory === "planning" && id !== "automation-test-prep")) return false;
+    return !qaInScope(id, true, development, config.qa);
   };
   const active = state ? activeOf(state) : [];
   const execution = (id: string) => {
@@ -103,15 +166,39 @@ export function WorkflowCanvas({ projectId, team, state, visible, onDirty }: {
   const status = (id: string) => {
     const node = taskById.get(id)!;
     if (!enabled.has(node.agentId)) return "locked";
-    if (config.disabled.includes(id)) return "off";
     const result = execution(id);
     if (result === "running" || result === "failed" || result === "blocked") return result;
-    if (warnings.has(id)) return "blocked";
+    if (config.disabled.includes(id)) return "off";
+    if (qaScopeBlocked(id) || warnings.has(id)) return "blocked";
     if (result === "done") return "done";
     return "ready";
   };
   const count = TASKS.filter((node) => enabled.has(node.agentId) && !config.disabled.includes(node.id)).length;
-  const planned = TASKS.filter((node) => inScope(node.id) && !config.disabled.includes(node.id));
+  const planned = TASKS.filter((node) => inScope(node.id) && !config.disabled.includes(node.id) && !warnings.has(node.id));
+  const visibleTasks = onlyEnabled
+    ? TASKS.filter((node) => {
+      return inScope(node.id) && status(node.id) !== "blocked";
+    })
+    : TASKS;
+  const visibleIds = new Set(visibleTasks.map((node) => node.id));
+  const layout = onlyEnabled ? filteredLayout(visibleTasks) : config.positions;
+  const bounds = visibleBounds([...visibleIds], layout);
+  const viewWorld = { width: bounds.width, height: bounds.height };
+  const viewPositions = Object.fromEntries(visibleTasks.map(({ id }) => [id, {
+    x: layout[id].x - bounds.x, y: layout[id].y - bounds.y,
+  }]));
+  const fitScale = Math.min(1, size.width / bounds.width, size.height / bounds.height) || 1;
+  const scale = fitMode ? fitScale : zoom;
+  const constrain = (point: Point, factor = scale) => ({
+    x: panAxis(point.x, size.width, bounds.width * factor),
+    y: panAxis(point.y, size.height, bounds.height * factor),
+  });
+  const pan = constrain(offset);
+  const canPan = bounds.width * scale > size.width + 1 || bounds.height * scale > size.height + 1;
+  function fit() {
+    setFitMode(true);
+    setOffset({ x: 0, y: 0 });
+  }
   const current = selected && taskById.get(selected);
   const settings: QaSettings = config.qa ?? { mode: "full-stack", projectType: "existing" };
   const change = (patch: Partial<WorkflowConfig>) => {
@@ -121,7 +208,7 @@ export function WorkflowCanvas({ projectId, team, state, visible, onDirty }: {
     setMessage("");
   };
   const toggle = (id: string) => {
-    if (saving || status(id) === "locked" || execution(id) === "running") return;
+    if (saving || status(id) === "locked" || status(id) === "blocked" || execution(id) === "running") return;
     change({ disabled: config.disabled.includes(id) ? config.disabled.filter((item) => item !== id) : [...config.disabled, id] });
   };
   function updateSettings(patch: Partial<QaSettings>) {
@@ -156,19 +243,20 @@ export function WorkflowCanvas({ projectId, team, state, visible, onDirty }: {
     }
   }
   function scaleTo(next: number) {
-    const box = viewport.current!;
-    const x = box.clientWidth / 2;
-    const y = box.clientHeight / 2;
-    const scale = Math.min(2, Math.max(0.1, next));
-    setOffset({ x: x + (offset.x - x) * scale / zoom, y: y + (offset.y - y) * scale / zoom });
-    setZoom(scale);
+    const x = size.width / 2;
+    const y = size.height / 2;
+    const factor = Math.min(2, Math.max(0.1, next));
+    setOffset(constrain({ x: x + (pan.x - x) * factor / scale, y: y + (pan.y - y) * factor / scale }, factor));
+    setFitMode(false);
+    setZoom(factor);
   }
   function start(event: PointerEvent<HTMLElement>, id?: string) {
     if (event.button !== 0 || saving) return;
     event.stopPropagation();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    drag.current = { id, origin: id ? config!.positions[id] : offset, start: { x: event.clientX, y: event.clientY }, moved: false };
     select(id);
+    if (id && onlyEnabled) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drag.current = { id, origin: id ? config!.positions[id] : pan, start: { x: event.clientX, y: event.clientY }, moved: false };
   }
   function move(event: PointerEvent) {
     const item = drag.current;
@@ -178,12 +266,12 @@ export function WorkflowCanvas({ projectId, team, state, visible, onDirty }: {
     if (!item.moved && Math.hypot(dx, dy) < 4) return;
     item.moved = true;
     if (!item.id) {
-      setOffset({ x: item.origin.x + dx, y: item.origin.y + dy });
+      setOffset(constrain({ x: item.origin.x + dx, y: item.origin.y + dy }));
       return;
     }
     const position = {
-      x: clamp(item.origin.x + dx / zoom, WORLD.width - WIDTH),
-      y: clamp(item.origin.y + dy / zoom, WORLD.height - HEIGHT),
+      x: clamp(item.origin.x + dx / scale, WORLD.width - WIDTH),
+      y: clamp(item.origin.y + dy / scale, WORLD.height - HEIGHT),
     };
     change({ positions: { ...config!.positions, [item.id]: position } });
   }
@@ -192,11 +280,15 @@ export function WorkflowCanvas({ projectId, team, state, visible, onDirty }: {
       <div className="wf-toolbar">
         <strong>{count}/{TASKS.length} enabled</strong>
         <span>รอบถัดไป {planned.length} งาน</span>
-        <button aria-label="Zoom out" onClick={() => scaleTo(zoom / 1.2)}>−</button>
-        <span>{Math.round(zoom * 100)}%</span>
-        <button aria-label="Zoom in" onClick={() => scaleTo(zoom * 1.2)}>+</button>
-        <button onClick={fit}>Fit View</button>
-        <button disabled={saving} onClick={() => { change({ positions: autoLayout() }); fit(); }}>Auto Layout</button>
+        <div className="wf-filter" role="group" aria-label="แสดงงานใน Workflow">
+          <button aria-pressed={!onlyEnabled} onClick={() => setOnlyEnabled(false)}>ดูทั้งหมด</button>
+          <button aria-pressed={onlyEnabled} onClick={() => setOnlyEnabled(true)}>เฉพาะ Agent ที่เปิด</button>
+        </div>
+        <button aria-label="Zoom out" onClick={() => scaleTo(scale / 1.2)}>−</button>
+        <span>{Math.round(scale * 100)}%</span>
+        <button aria-label="Zoom in" onClick={() => scaleTo(scale * 1.2)}>+</button>
+        <button onClick={() => fit()}>Fit View</button>
+        <button disabled={saving || onlyEnabled} onClick={() => { change({ positions: autoLayout() }); fit(); }}>Auto Layout</button>
         <button disabled={saving} onClick={() => {
           const locked = config.disabled.filter((id) => !enabled.has(taskById.get(id)!.agentId) || status(id) === "running");
           const defaults = defaultWorkflow(config.qa);
@@ -246,13 +338,13 @@ export function WorkflowCanvas({ projectId, team, state, visible, onDirty }: {
       </div>
       <div className="wf-viewport" ref={viewport} onPointerDown={(event) => start(event)} onPointerMove={move}
         onPointerUp={() => { drag.current = null; }} onPointerCancel={() => { drag.current = null; }}>
-        <div className="wf-world" style={{ ...WORLD, transform: `translate(${offset.x}px,${offset.y}px) scale(${zoom})` }}>
-          <svg width={WORLD.width} height={WORLD.height} aria-hidden="true">
+        <div className="wf-world" style={{ ...viewWorld, transform: `translate(${pan.x}px,${pan.y}px) scale(${scale})` }}>
+          <svg width={viewWorld.width} height={viewWorld.height} aria-hidden="true">
             <defs><marker id="wf-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto">
               <path d="M0 0 L6 3 L0 6Z" fill="context-stroke" />
             </marker></defs>
-            {TASKS.flatMap(({ id }) => config.dependencies[id].map((source) => {
-              const from = config.positions[source], to = config.positions[id];
+            {visibleTasks.flatMap(({ id }) => config.dependencies[id].filter((source) => visibleIds.has(source)).map((source) => {
+              const from = viewPositions[source], to = viewPositions[id];
               const x = from.x + WIDTH, y = from.y + HEIGHT / 2, end = to.y + HEIGHT / 2;
               const curve = Math.max(28, Math.abs(to.x - x) / 2);
               const states = [status(source), status(id)];
@@ -262,14 +354,14 @@ export function WorkflowCanvas({ projectId, team, state, visible, onDirty }: {
                 d={`M${x} ${y} C${x + curve} ${y} ${to.x - curve} ${end} ${to.x} ${end}`} />;
             }))}
           </svg>
-          {TASKS.map((node) => {
+          {visibleTasks.map((node) => {
             const agent = agents.get(node.agentId);
             const mode = status(node.id);
             const deps = node.dependencies.map((id) => taskById.get(id)!.taskName).join(", ");
             return <button key={node.id} className={`wf-node ${mode}`} aria-pressed={selected === node.id}
-              disabled={mode === "locked"} data-task={node.id}
+              disabled={mode === "locked" || mode === "blocked"} data-task={node.id}
               title={`${agent?.role} · ${node.taskName}\nDependencies: ${deps || "—"}\nInputs: ${node.requiredArtifacts?.join(", ") || "—"}\nOutput: ${node.outputArtifacts.join(", ") || "—"}\n${state?.stages.findLast(item => item.name === node.id)?.summary ?? warnings.get(node.id) ?? ""}`}
-              style={{ left: config.positions[node.id].x, top: config.positions[node.id].y, width: WIDTH, height: HEIGHT,
+              style={{ left: viewPositions[node.id].x, top: viewPositions[node.id].y, width: WIDTH, height: HEIGHT,
                 color: agent?.color }}
               onPointerDown={(event) => start(event, node.id)} onClick={() => select(node.id)}
               onDoubleClick={() => toggle(node.id)}>
@@ -279,24 +371,24 @@ export function WorkflowCanvas({ projectId, team, state, visible, onDirty }: {
             </button>;
           })}
         </div>
-        <svg className="wf-map" viewBox={`0 0 ${WORLD.width} ${WORLD.height}`} aria-label="Minimap"
+        {canPan && <svg className="wf-map" viewBox={`0 0 ${viewWorld.width} ${viewWorld.height}`} aria-label="Minimap"
           onPointerDown={(event) => {
             event.stopPropagation();
             const rect = event.currentTarget.getBoundingClientRect();
-            setOffset({ x: viewport.current!.clientWidth / 2 - (event.clientX - rect.left) / rect.width * WORLD.width * zoom,
-              y: viewport.current!.clientHeight / 2 - (event.clientY - rect.top) / rect.height * WORLD.height * zoom });
+            setOffset(constrain({ x: size.width / 2 - (event.clientX - rect.left) / rect.width * viewWorld.width * scale,
+              y: size.height / 2 - (event.clientY - rect.top) / rect.height * viewWorld.height * scale }));
           }}>
-          {TASKS.map((node) => <rect key={node.id} {...config.positions[node.id]} width={WIDTH} height={HEIGHT}
-            fill={enabled.has(node.agentId) && !config.disabled.includes(node.id) ? agents.get(node.agentId)?.color : "#475363"} />)}
-          <rect x={-offset.x / zoom} y={-offset.y / zoom} width={(viewport.current?.clientWidth ?? 0) / zoom}
-            height={(viewport.current?.clientHeight ?? 0) / zoom} fill="none" stroke="white" strokeWidth="12" />
-        </svg>
+          {visibleTasks.map((node) => <rect key={node.id} {...viewPositions[node.id]} width={WIDTH} height={HEIGHT}
+            fill={["locked", "off", "blocked"].includes(status(node.id)) ? "#475363" : agents.get(node.agentId)?.color} />)}
+          <rect x={Math.max(0, -pan.x / scale)} y={Math.max(0, -pan.y / scale)} width={Math.min(bounds.width, size.width / scale)}
+            height={Math.min(bounds.height, size.height / scale)} fill="none" stroke="white" strokeWidth="12" />
+        </svg>}
       </div>
       <div className="wf-footer">
         <span>● Enabled · ○ Off · 🔒 Locked · ◉ Running · ✓ Done · ! Blocked · × Failed</span>
         <span>ดับเบิลคลิกเพื่อเปิด/ปิด · ลากพื้นหลังเพื่อเลื่อน · ลากงานเพื่อจัดตำแหน่ง</span>
         {current && <strong>{current.taskName} · {config.disabled.includes(current.id) ? "Off" : "Enabled"} · รอบที่เลือก {execution(current.id)}
-          <button disabled={saving || execution(current.id) === "running" || status(current.id) === "locked"} onClick={() => toggle(current.id)}>
+          <button disabled={saving || execution(current.id) === "running" || status(current.id) === "locked" || status(current.id) === "blocked"} onClick={() => toggle(current.id)}>
             {config.disabled.includes(current.id) ? "เปิด Task" : "ปิด Task"}
           </button></strong>}
         {warnings.size > 0 && <span className="wf-warning">{warnings.size} งานรอ Dependency · {Array.from(warnings).map(([id, reason]) => taskById.get(id)?.taskName + " " + reason).join(" · ")}</span>}

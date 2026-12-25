@@ -50,10 +50,9 @@ export function TeamConfigModal({
   }, [onClose, saving]);
 
   const enabledKeys = roles?.filter((role) => enabled[role.key]).map((role) => role.key) ?? [];
-  const runnable = roles?.filter((role) => enabled[role.key] && role.available) ?? [];
+  const runnable = roles?.filter((role) => enabled[role.key]) ?? [];
   const tester = runnable.find((role) => role.key === "tester");
   const hasDeveloper = runnable.some((role) => role.key === "frontend" || role.key === "backend");
-  const hasReviewer = runnable.some((role) => role.key === "reviewer");
 
   async function save() {
     setSaving(true);
@@ -102,7 +101,7 @@ export function TeamConfigModal({
                   <strong>{role.role}</strong>
                   <span className="muted">{role.name}</span>
                   <span className="agent-model">
-                    {role.available ? role.model : "ยังไม่เปิดให้รัน"}
+                    {role.model}
                   </span>
                 </label>
               </li>
@@ -115,16 +114,11 @@ export function TeamConfigModal({
             <strong>รอบถัดไป · {runnable.map((role) => role.role).join(" + ") || "ยังไม่มี Agent ที่รันได้"}</strong>
             {tester && (
               <p>
-                {!enabled.ba || !runnable.some((role) => role.key === "ba")
-                  ? "Tester ต้องใช้ Acceptance Criteria จาก BA กรุณาเปิด BA"
-                  : !hasDeveloper || !tester.canExecuteTests
-                    ? "Tester · ตรวจ Requirement วางแผน และเขียน Functional Test Cases แยกไฟล์ตามงานที่เปิดไว้"
-                    : hasReviewer
-                      ? "Tester · เตรียม Test Case แล้วรันเมื่อ Review ยืนยันว่า Build พร้อม"
-                      : "Tester · เปิด Reviewer เพื่อยืนยันว่า Build พร้อมก่อนรันทดสอบ"}
+                {hasDeveloper
+                    ? "Tester · รันงานตาม Workflow เมื่อข้อมูลและ Build พร้อม ใช้ผลจาก Developer ได้โดยตรง"
+                    : "Tester · วางแผนจาก Requirement หรือใช้ QA Only กับ Build ที่มีอยู่และข้อมูลที่อนุมัติแล้ว"}
               </p>
             )}
-            {enabledKeys.length > runnable.length && <p>บทบาทที่เซิร์ฟเวอร์ยังไม่เปิดให้รันจะถูกข้าม</p>}
           </div>
         )}
 

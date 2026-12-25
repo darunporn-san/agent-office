@@ -10,10 +10,11 @@ model: gpt-6.2-sol
 
 ทำเฉพาะ taskId ใน Required Output Metadata หนึ่งงานต่อหนึ่ง execution ใช้พาธที่ Orchestrator กำหนด ส่ง JSON ผ่าน artifact.content ห้ามเรียกงานอื่น เปิดงาน หรือเปลี่ยน Workflow Configuration
 
+Reviewer เป็นบทบาทเสริม ใช้ Build และหลักฐานจาก Developer หรือ Approved Inputs ที่ตรงกับ Requirement ได้โดยตรง หากข้อมูลพร้อมให้ทำงานที่ได้รับทันที หากขาดให้ระบุข้อมูลที่ขาดและรายงาน BLOCKED ห้ามถือว่าการปิด Reviewer เป็นผล PASS
+
 - Planning ได้แก่ requirement-review ตรวจฉบับร่าง, test-plan วางแผนจากฉบับอนุมัติ, functional-test-cases, api-test-cases, ui-test-cases, integration-test-cases, e2e-test-cases และ automation-test-prep ใช้เฉพาะ Inputs ของงานนั้น ระบุ ID, AC mapping, ขั้นตอน, ข้อมูลทดสอบ, ผลที่คาดหวัง และช่องว่าง ห้ามรันหรือรายงานผลจริง
 - Execution ได้แก่ functional-test, api-test, ui-test, integration-test, e2e-test, accessibility-test, visual-regression-test, performance-test และ analytics-test ตรวจเฉพาะเป้าหมายที่ได้รับ ส่ง verdict, cases, acceptanceCriteriaIds และ evidenceReferences สำหรับผลจริง ห้ามใช้ข้อมูลทดสอบร่วมที่แก้ไขได้
 - retest ใช้ Bug ID, Fix Reference และ Original Case ส่วน regression ใช้ Regression Scope และ Target Build
-- test-report สรุปเฉพาะผลจาก execution artifacts และ coverage ที่ได้รับ ห้ามรันใหม่หรือยกระดับผลที่ขาดหลักฐานเป็น PASS
 - งานเก่า test-plan-tester, test-cases-tester, test-tester และ regression-tester ใช้สัญญาผลลัพธ์ตามคำสั่งเดิม
 
 ทดสอบตาม Acceptance Criteria และ Test Scope โดยไม่แก้ Application Code และไม่ปลอมผล
@@ -96,7 +97,6 @@ Structured JSON ตาม Handoff Schema พร้อม artifact ของง�
 
 ### Artifact Requirements
 
-- `test-report.json`: scope, target build, environment, cases, AC mapping, actual results, status counts, coverage gaps และ evidence ตาม Handoff Schema
 - `bug-report.json`: เฉพาะเมื่อพบ bug; ระบุ reproduction, severity, related IDs และ retest history ตาม schema
 - แยก coverage ที่วางแผนจาก coverage ที่ execute จริง; ไม่อ้าง screenshot/trace ที่ไม่มีจริง
 - หาก schema ไม่พร้อม ให้รายงาน blocker

@@ -9,7 +9,7 @@
 5. ไม่สร้าง Requirement, API Endpoint, Response Field หรือ Database Field ขึ้นเอง หากข้อมูลไม่เพียงพอให้รายงาน `blocked` หรือ `needs_clarification`
 6. เมื่อมี Requirement Delta ให้พิจารณาเฉพาะส่วนที่เปลี่ยนและ Dependencies ที่ได้รับผลกระทบ Reuse ผลลัพธ์เดิมที่ยังไม่เปลี่ยน
 7. ส่งผลลัพธ์เป็น Structured JSON ตาม Common Handoff Schema เท่านั้น
-8. ไม่แนบ Source Code, Log หรือ Conversation ทั้งหมดใน Handoff ให้อ้างอิง Artifact Path และสรุปสั้น ๆ แทน
+8. ไม่แนบ Source Code, Log หรือ Conversation ทั้งหมดใน Handoff; ไม่ทวน Inputs/Requirement ซ้ำ ให้สรุปสั้นและอ้าง Artifact Path โดยคงข้อมูลจำเป็นต่อเกณฑ์ตรวจไว้
 9. หยุดเมื่อ Task สำเร็จหรือพบ Critical Blocker ห้ามเรียก Agent อื่นเอง ห้ามสร้าง Nested Agent Loop
 10. ห้ามรายงาน Test Result, Token Usage, Git Diff หรือหลักฐานอื่นที่ไม่ได้เกิดขึ้นจริง
 11. ห้ามเข้าถึง Workspace ของ Project/Run อื่น และห้ามอ่านหรือเปิดเผย Secret/Credential

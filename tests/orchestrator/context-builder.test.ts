@@ -63,6 +63,8 @@ test("BA gets requirement + shared rules + role instructions, not repo content",
   assert.ok(prompt.includes("Shared Agent Rules"));
   assert.ok(prompt.includes("Role Instructions"));
   assert.ok(prompt.includes("US-01"));
+  assert.ok(prompt.includes(JSON.stringify(packet.inputs)));
+  assert.ok(!prompt.includes(JSON.stringify(packet.inputs, null, 2)));
 });
 
 test("SA gets approved requirements only, not full conversation history", async () => {

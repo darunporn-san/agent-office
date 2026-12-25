@@ -141,8 +141,8 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
         const response = await fetch(`/api/run/${encodeURIComponent(latest.runId)}?${projectQuery}`, options);
         if (!response.ok) return;
         const snapshot = await response.json() as RunSnapshot;
-        if (!controller.signal.aborted && !requestedRun.current && (snapshot.state?.finished || snapshot.state?.awaitingApproval)) {
-          if (snapshot.state.awaitingApproval) followedId.current = snapshot.runId;
+        if (!controller.signal.aborted && !requestedRun.current && snapshot.state) {
+          if (!snapshot.state.finished) followedId.current = snapshot.runId;
           setRun((current) => current ?? snapshot);
           setRunError(snapshot.state.error ?? null);
         }
@@ -327,17 +327,18 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
       reported: reportedRoles.has(member.role),
     };
   });
+  const usage = run?.usage;
   const enabledAgents = officeAgents.filter((agent) => agent.enabled);
-  const caseOnly = team?.some((member) => member.key === "tester" && member.enabled && member.available) &&
-    !team.some((member) => member.enabled && member.available && ["backend", "frontend"].includes(member.key));
+  const teamStatus = officeAgents.filter((agent) => agent.enabled || !!usage?.perAgent[agent.id]);
+  const caseOnly = team?.some((member) => member.key === "tester" && member.enabled) &&
+    !team.some((member) => member.enabled && ["backend", "frontend"].includes(member.key));
   const feed = runState ? runActivities(runState) : [];
   const steps = runState ? liveWorkflow(runState) : [];
   const workingCount = new Set(activeStages.map((stage) => stage.role)).size;
   const completedCount = recordedStages.filter((stage) => stage.status === "completed").length;
-  const usage = run?.usage;
-  const tokens = usage && (
+  const tokens = usage && usage.executions > 0 ? (
     usage.totalInputTokens + usage.totalOutputTokens + usage.totalCacheReadInputTokens + usage.totalCacheCreationInputTokens
-  );
+  ) : null;
   const runFailed = !!runState?.error || runState?.result?.passed === false;
   const runTone = starting ? "paused" : startError || runError || runFailed ? "stopped" : runFinished ? "finished" : awaiting ? "waiting" : runState ? "running" : "paused";
   const runLabel = {
@@ -357,22 +358,33 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
 
       <div className="dashboard">
         <aside className="col-left">
-          <Panel icon="♙" title={team ? `TEAM STATUS (${enabledAgents.length})` : "TEAM"}>
+          <Panel icon="♙" title={team ? `TEAM STATUS (${teamStatus.length})` : "TEAM"}>
             <div className="team-list">
-              {enabledAgents.length === 0 && <p className="office-note">{teamMessage}</p>}
-              {enabledAgents.map((agent) => (
-                <div className="agent-row" key={agent.id}>
-                  <PixelFace role={agent.role} color={agent.color} />
-                  <div className="agent-copy">
-                    <div className="agent-name">{agent.role}</div>
-                    <div className="agent-role" title={agent.model}>
-                      {agent.name}
-                      <span className="agent-model"> · {agent.model}</span>
+              {teamStatus.length === 0 && <p className="office-note">{teamMessage}</p>}
+              {teamStatus.map((agent) => {
+                const stats = usage?.perAgent[agent.id];
+                const cache = (stats?.cacheRead ?? 0) + (stats?.cacheCreate ?? 0);
+                const total = stats && stats.input + stats.output + cache;
+                return (
+                  <div className="agent-row" key={agent.id}>
+                    <PixelFace role={agent.role} color={agent.color} />
+                    <div className="agent-copy">
+                      <div className="agent-name">{agent.role}</div>
+                      <div className="agent-role" title={agent.model}>
+                        {agent.name}
+                        <span className="agent-model"> · {agent.model}</span>
+                      </div>
+                    </div>
+                    <span className={`status ${agent.status}`}>{agent.reported ? STATUS_LABEL[agent.status] : "IDLE"}</span>
+                    <div className="agent-usage">
+                      <strong>{total?.toLocaleString() ?? "—"} tokens</strong>
+                      {stats ? (
+                        <span>In {stats.input.toLocaleString()} · Out {stats.output.toLocaleString()}{cache > 0 && ` · Cache ${cache.toLocaleString()}`}</span>
+                      ) : agent.status === "working" ? <span>รอผลจากตัวรัน</span> : null}
                     </div>
                   </div>
-                  <span className={`status ${agent.status}`}>{agent.reported ? STATUS_LABEL[agent.status] : "IDLE"}</span>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </Panel>
 
@@ -528,6 +540,7 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
                       <span className={`feed-dot ${activity.tone}`} />
                       <span className="feed-time">{activity.time}</span>
                       <span className="feed-agent">{activity.agent}</span>
+                      {activity.duration && <span className="feed-duration">{activity.duration}</span>}
                       <span className="feed-message">{activity.message}</span>
                     </div>
                   ))}

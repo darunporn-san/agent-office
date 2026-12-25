@@ -6,6 +6,8 @@ import { findBaOutput, hasCompletedBa, listRuns } from "./project-runs";
 import { BA_REQUIREMENTS_JSON, BA_REQUIREMENTS_MARKDOWN, renderRequirementsMarkdown } from "./requirements-markdown";
 import { runDir } from "./runner";
 import { QA_TASKS } from "@/data/qa";
+import { SOL_MODEL } from "@/config/agents";
+import type { Handoff } from "../../orchestrator/types";
 
 const pending = new Map<string, Promise<unknown>>();
 
@@ -37,9 +39,17 @@ export async function findBaBaseline(project: ProjectInfo, runs?: Awaited<Return
         .catch(() => null);
       const artifacts: Record<string, string> = {};
       if (json) artifacts["requirements.json"] = text;
+      const previous = await readFile(path.join(office, "handoffs", "ba-ba.json"), "utf8")
+        .then(raw => JSON.parse(raw) as Handoff).catch(() => null);
+      const baHandoff = json && previous?.status === "completed" && previous.runId === run.runId &&
+        previous.artifacts?.[0]?.content === text && context.model === SOL_MODEL &&
+        !snapshot?.workflow?.disabled.some(id => id === "analysis" || id === "criteria")
+        ? previous : undefined;
       for (const [stage, names] of [
         ["sa-sa", ["architecture.json", "implementation-plan.json", "openapi.yaml"]],
         ["ux-ui-uxui", ["design-spec.json"]],
+        ["backend-backend", ["backend-result.json"]],
+        ["frontend-frontend", ["frontend-result.json"]],
         ["test-plan-tester", ["test-plan.json"]],
         ["test-cases-tester", ["test-cases.json"]],
       ] as const) {
@@ -68,6 +78,7 @@ export async function findBaBaseline(project: ProjectInfo, runs?: Awaited<Return
         content,
         report,
         artifacts,
+        baHandoff,
         savedAt: run.updatedAt,
         version: snapshot?.content === content && Number.isSafeInteger(snapshot.version) ? snapshot.version : undefined,
       };

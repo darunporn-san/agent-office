@@ -3,25 +3,16 @@ import { agents, type BaModel } from "@/config/agents";
 import { getTeamConfig, setTeamConfig } from "@/lib/projects-repo";
 import { isJsonRequest } from "@/lib/runner";
 import { TEAM, teamRoles, type TeamEnabled } from "@/lib/team";
-import { isExecutableInPhase, isRoleEnabled, loadTeamConfig } from "../../../../../../orchestrator/config";
-import { ROLE_KEYS } from "../../../../../../orchestrator/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 type Context = { params: Promise<{ id: string }> };
 
-async function payload(enabled: TeamEnabled, baModel: BaModel) {
-  const globalTeam = await loadTeamConfig();
-  const roles = teamRoles(enabled, baModel).map((member) => {
-    const key = ROLE_KEYS.find((role) => role === member.key);
-    const allowed = key && isRoleEnabled(globalTeam, key);
-    return {
-      ...member,
-      available: !!allowed && isExecutableInPhase(key, "test-plan"),
-      canExecuteTests: key === "tester" && !!allowed && isExecutableInPhase(key),
-    };
-  });
+function payload(enabled: TeamEnabled, baModel: BaModel) {
+  const roles = teamRoles(enabled, baModel).map(member => ({
+    ...member, available: true, canExecuteTests: member.key === "tester",
+  }));
   return { baModel, roles, members: roles.filter((role) => role.enabled).map((role) => ({ ...role, enabled: true })) };
 }
 
@@ -29,7 +20,7 @@ export async function GET(_request: Request, { params }: Context) {
   const { id } = await params;
   const team = getTeamConfig(id);
   if (!team) return NextResponse.json({ error: "project not found" }, { status: 404 });
-  return NextResponse.json(await payload(team.enabled, team.baModel));
+  return NextResponse.json(payload(team.enabled, team.baModel));
 }
 
 export async function PUT(request: Request, { params }: Context) {
@@ -62,5 +53,5 @@ export async function PUT(request: Request, { params }: Context) {
   }
   const savedModel = setTeamConfig(id, merged);
   if (!savedModel) return NextResponse.json({ error: "project not found" }, { status: 404 });
-  return NextResponse.json(await payload(merged, savedModel));
+  return NextResponse.json(payload(merged, savedModel));
 }

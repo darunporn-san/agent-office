@@ -1,9 +1,9 @@
 # Implementation Plan — Context Engineering & Structured Handoff
 
-สถานะ: **รออนุมัติ — ยังไม่แก้ไข Source Code**
+สถานะ: **Implemented; this file records the initial implementation plan**
 
-อ้างอิง: `docs/agent-optimization.md` (ข้อ 10.3)
-ขอบเขตที่วางแผน: Phase 1–2 พร้อม Workflow slice ขั้นต่ำที่จำเป็นต่อ Acceptance Criteria (BA → SA)
+อ้างอิง workflow ปัจจุบัน: `docs/agent-optimization.md` (หัวข้อ Current Workflow Map and Execution Rules)
+ขอบเขตเริ่มต้นในแผนนี้คือ Phase 1–2 และ BA → SA; implementation ภายหลังขยายเป็น full workflow โดยมี BA, SA, Backend และ Tester execute ได้เป็นค่าเริ่มต้น
 
 ---
 
@@ -193,7 +193,7 @@ agent-runs/<runId>/.agent-office/
 | Backend | assigned task + acceptance criteria + API contract | relevant architecture, schema |
 | Frontend | assigned task + acceptance criteria + UI spec + API spec | frontend standards, tracking spec |
 | Reviewer | git diff/changed files + acceptance criteria + contracts + developer handoff | review findings ก่อนหน้า |
-| Tester | acceptance criteria + test scope + API contract + handoff | existing test suites, review findings |
+| Tester | ข้อมูลเฉพาะงานจาก Acceptance Criteria, Contract, UI Spec, Build และหลักฐานที่เกี่ยวข้อง | ใช้ Developer Handoff หรือ Approved Inputs ได้เมื่อไม่มี Reviewer |
 | DevOps | approved release + commit/build config + test/review report + approval | deployment config |
 
 Context Builder จะมี allowlist ต่อ role และ **ไม่รับ path อิสระจาก agent** เพื่อไม่ให้ agent ขอไฟล์นอก contract เอง
@@ -229,7 +229,7 @@ Context Builder จะมี allowlist ต่อ role และ **ไม่ร�
 - ถ้า disabled agent มี approved external artifact ครบ ให้ใช้ artifact นั้นต่อได้
 - ถ้า artifact ไม่เพียงพอ ให้ block และรายงาน `requiredArtifacts`/`blockers` ไม่เปิด agent เอง
 - Team Status บน Dashboard แสดงเฉพาะ enabled agents (จำนวน/แถวเปลี่ยนเฉพาะเมื่อ config ปิด agent)
-- โหมด Frontend Only/Backend Only/Full Stack จะถูก resolve จาก enabled agents + dependency graph ใน workflow engine; Phase นี้ implement resolver และ test แต่ execute จริงเฉพาะ BA/SA
+- Dashboard ใช้ Configure Team เลือกบทบาททั้ง 8 และใช้ Workflow ตรวจ Dependency ของงาน
 
 ---
 
@@ -282,14 +282,8 @@ Reuse `src/config/agents.ts`:
 
 | Agent | Model |
 |---|---|
-| BA | haiku |
-| SA | sonnet |
-| UX/UI | sonnet |
-| Backend | sonnet |
-| Frontend | sonnet |
-| Reviewer | sonnet |
-| Tester | sonnet |
-| DevOps | sonnet |
+| BA, UX/UI, Tester, DevOps | GPT-6.2 Sol Light (`low`) |
+| SA, Backend, Frontend, Reviewer | GPT-6.2 Sol Medium (`medium`) |
 
 - Orchestrator import map เดียวกับ UI เพื่อป้องกันค่าไม่ตรงกัน
 - ไม่มี `--fallback-model`, auto escalation หรือ model selection จาก LLM
@@ -364,7 +358,9 @@ tests/fixtures/...
 
 ---
 
-## 8. BA → SA Workflow Slice
+## 8. Initial BA → SA Workflow Slice (Historical)
+
+ส่วนนี้บันทึก workflow slice แรกที่ใช้ยืนยัน Acceptance Criteria ไม่ใช่แผนผัง full workflow ปัจจุบัน ให้ใช้ `docs/agent-optimization.md` หัวข้อ Current Workflow Map and Execution Rules เป็น source of truth
 
 คำสั่งที่ตั้งใจจะให้ใช้ (ชื่ออาจปรับเล็กน้อยตอน implement):
 
@@ -494,13 +490,11 @@ npm run agent:run -- --run demo-ba-sa --requirement ../shopping-cart-requirement
 
 ---
 
-## 14. สิ่งที่ขออนุมัติ
+## 14. Current Implementation Snapshot
 
-ขออนุมัติ implement ตามขอบเขต Phase 1–2 + BA→SA workflow slice ข้างต้น โดย:
-
-- ใช้ `src/config/agents.ts` เป็น fixed model source of truth (ไม่สร้าง `agent-config/models.json` ซ้ำ)
-- Execute จริงใน Phase นี้เฉพาะ BA/SA; role อื่นมี definitions/permissions/context พร้อมแต่ยังไม่รันจริง
-- ใช้ run id ทดสอบแยกสำหรับการ smoke test (มีค่า token usage จริงเล็กน้อย)
-- ไม่ทำ Requirement delta อัตโนมัติ, code-writing agents, deployment และ Git integration เต็มรูปแบบใน Phase นี้
+- Workflow dependencies และ QA execution rules อยู่ใน `docs/agent-optimization.md` หัวข้อ Current Workflow Map and Execution Rules
+- รอบจาก Dashboard ใช้ทีมที่เลือกในโปรเจกต์ ส่วน CLI ใช้รายการบทบาทของ CLI
+- BA → SA ในหัวข้อ 8 เป็นบันทึก scope เริ่มต้นเท่านั้น ไม่ใช่ข้อจำกัดของ workflow ปัจจุบัน
+- การแก้ Workflow เพิ่ม dependency ต้องรักษา migration ของ workflow ที่บันทึกไว้เดิม และเพิ่ม regression test
 
 **ยังไม่ได้แก้ไข source code จนกว่าจะได้รับอนุมัติ**

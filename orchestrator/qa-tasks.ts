@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { QA_TASKS, qaById, type QaSettings } from "../src/data/qa.ts";
 import { parseObject, requirementSlice } from "./role-context.ts";
 import type { Handoff, StageRecord } from "./types.ts";
 import { validateSchema } from "./handoff-validator.ts";
-import qaSchema from "../schemas/qa-artifact.schema.json" with { type: "json" };
+import { PROJECT_ROOT } from "./paths.ts";
 
 export type QaTask = typeof QA_TASKS[number];
 export type Inputs = Record<string, string>;
@@ -25,7 +25,17 @@ export function qaInputs(task: QaTask, settings: QaSettings | undefined, handoff
         const payload = parseObject(artifact.content);
         if (!payload) continue;
         if (handoff.status === "completed") data[name] = JSON.stringify(payload.data);
-        if (payload.category === "execution" || payload.category === "completion") results[handoff.taskId] = payload;
+        if (payload.category === "execution" || payload.category === "completion") {
+          results[handoff.taskId] = {
+            category: payload.category,
+            targetBuild: payload.targetBuild,
+            environment: payload.environment,
+            testScope: payload.testScope,
+            status: payload.status,
+            evidenceReferences: payload.evidenceReferences,
+            data: payload.data,
+          };
+        }
       }
     }
   }
@@ -47,10 +57,18 @@ export function qaInputs(task: QaTask, settings: QaSettings | undefined, handoff
   for (const role of ["backend", "frontend"]) {
     const file = data[role + "-result.json"];
     const result = parseObject(file);
-    if (role === "backend" && result?.apiReady === true) data["api-ready"] = file;
+    if (!result) continue;
+    if (result.testableBuild === true) data["testable-build"] = file;
+    if (result.integratedBuild === true) data["integrated-build"] = file;
+    if (result.integratedComponents === true) data["integrated-components"] = file;
+    if (typeof result.targetBuild === "string" && result.targetBuild.trim()) data["target-build"] = result.targetBuild;
+    if (role === "backend" && result.apiReady === true) data["api-ready"] = file;
     if (role === "frontend" && result?.uiReady === true) data["ui-ready"] = file;
   }
   if (settings?.targetBuild) data["target-build"] = settings.targetBuild;
+  if (settings?.targetBuild && settings.environment && settings.targetUrl) {
+    data["testable-build"] ??= JSON.stringify({ targetBuild: settings.targetBuild, environment: settings.environment, targetUrl: settings.targetUrl });
+  }
   if (settings?.environment) data["test-environment"] = settings.environment;
   if (settings?.targetUrl) data["target-url"] = settings.targetUrl;
   if (Object.keys(results).length) data["execution-results"] = JSON.stringify(results);
@@ -110,7 +128,8 @@ export async function storeQaArtifact(runDir: string, handoff: Handoff, attempt:
     environment: settings?.environment ?? inputs["test-environment"] ?? null,
     testScope: task.taskName, status, evidenceReferences: evidence, data,
   };
-  const errors = validateSchema(payload, qaSchema);
+  const schema = JSON.parse(await readFile(path.join(PROJECT_ROOT, "schemas", "qa-artifact.schema.json"), "utf8"));
+  const errors = validateSchema(payload, schema);
   if (errors.length) throw Error(errors.join("; "));
   output.name = task.outputArtifacts[0];
   output.content = JSON.stringify(payload, null, 2);

@@ -13,6 +13,7 @@ export interface Activity {
   id: number;
   agent: string;
   message: string;
+  duration?: string;
   time: string;
   tone: "info" | "success" | "warning" | "error";
 }

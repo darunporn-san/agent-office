@@ -51,8 +51,9 @@ function sync(state) {
 }
 
 function record(state, name, role, summary, status = "completed") {
+  const startedAt = state.active.find((item) => item.name === name)?.startedAt;
   state.active = state.active.filter((item) => item.name !== name);
-  state.stages.push({ name, role, status, summary, at: new Date().toISOString() });
+  state.stages.push({ name, role, status, summary, startedAt, at: new Date().toISOString() });
   sync(state);
 }
 
@@ -90,7 +91,8 @@ switch (command) {
     const [stage, role] = args;
     if (!stage || !role) throw new Error(USAGE);
     const state = load();
-    state.active = [...state.active.filter((item) => item.name !== stage), { name: stage, role }];
+    const startedAt = state.active.find((item) => item.name === stage)?.startedAt ?? new Date().toISOString();
+    state.active = [...state.active.filter((item) => item.name !== stage), { name: stage, role, startedAt }];
     save(sync(state));
     console.log(`begin ${stage} (${role})`);
     break;

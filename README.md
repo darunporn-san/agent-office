@@ -63,9 +63,9 @@ npm run agent:run -- --run demo-ba-sa-v2 --requirement ../requirement-v2.md --pr
 - `--previous-requirement <path>`: requirements เวอร์ชันก่อนสำหรับ BA delta
 - `--requirement-version <version>`: เวอร์ชันปัจจุบัน (default `1.0.0`)
 
-### ขอบเขต Phase 1–2
+### การเลือกทีม
 
-ค่าเริ่มต้นรองรับ BA, SA และ Tester เฉพาะขั้นเขียน Test Case จาก AC โดยไม่มีเครื่องมือรันการทดสอบ หากกำหนด `AGENT_EXECUTABLE_ROLES` ระบบจะใช้เฉพาะบทบาทที่ระบุ
+Dashboard ใช้ Configure Team ของแต่ละโปรเจกต์เลือก Agent ได้ทั้ง 8 บทบาท งานที่เปิดใน Workflow จะเริ่มเมื่อข้อมูลที่ต้องใช้พร้อม ส่วน CLI ใช้ `--agents` และการตั้งค่าของตัวรัน CLI
 
 ### Agent Configuration
 
@@ -128,9 +128,11 @@ node scripts/agent-state.mjs finish <runDir> <pass|fail> <summary>
 1. BA ส่ง Requirement และ Acceptance Criteria ให้ผู้ใช้ตรวจใน Dashboard
 2. หลังอนุมัติ SA, UX/UI และ QA เตรียม Test Scenario พร้อมกัน
 3. เมื่อ API Contract และ UI Spec ที่เกี่ยวข้องพร้อม Backend, Frontend และ QA เตรียม Test Cases พร้อมกัน
-4. Integration / Review ยืนยันว่า Build พร้อมก่อน QA Execution
-5. ถ้าพบบั๊ก ส่งกลับ Developer ที่ระบุใน `nextActions` แล้วตรวจ Integration และทดสอบซ้ำ จำกัดสองรอบแก้ไข
-6. เมื่อ QA Execution และ Regression ผ่าน จึงบันทึก QA Sign-off
+4. Tester ใช้ผลจาก Developer, Reviewer ที่เปิดไว้ หรือ Approved Inputs ของ Requirement เวอร์ชันเดียวกันเพื่อเริ่มงานที่พร้อม
+5. ถ้าพบบั๊ก ให้ระบุผู้รับผิดชอบใน `nextActions` และใช้ Retest เมื่อมี Bug ID, Fix Reference และ Test Case เดิม
+6. Test Report รวมผลตามขอบเขตที่เปิดไว้ ระบบบันทึก QA Sign-off เมื่อทุกงานที่กำหนดผ่านและมีหลักฐานครบตาม Acceptance Criteria
+
+แผนผัง task IDs, dependencies, execution gates และ report coverage ปัจจุบันอยู่ใน [docs/agent-optimization.md](./docs/agent-optimization.md) หัวข้อ Current Workflow Map and Execution Rules
 
 ### Human approval
 
@@ -143,7 +145,8 @@ node scripts/agent-state.mjs finish <runDir> <pass|fail> <summary>
 
 - สถานะระดับขั้นตอนแสดงความคืบหน้าของรอบงาน
 - Token แสดงจาก CLI เมื่อมีข้อมูลจริง; ไม่มีข้อมูลแสดง `—`
-- การรันทดสอบจริงต้องเปิด Tester, Developer และ Reviewer ใน `AGENT_EXECUTABLE_ROLES` และ Configure Team
+- Reviewer เป็นทางเลือกสำหรับ Tester ทั้ง 20 งาน หากปิด Reviewer ให้ใช้ผลส่งมอบของ Developer หรือข้อมูลที่อนุมัติใน Workflow → QA สำหรับระบบที่มีอยู่ให้เลือก QA Only และระบุ Target Build, Environment และ Target URL
+- การเปลี่ยนทีมมีผลกับรอบใหม่ที่เริ่มจาก Dashboard
 - ยังไม่มี Git ใน workspace จึงใช้ changed-files manifest แทน Git diff
 - Requirement version control เต็มรูปแบบยังเป็นงาน phase ถัดไป (ตอนนี้รองรับ delta input + reuse)
 - อย่ารัน `npm run build` ขณะที่ `npm run dev` เปิดอยู่ (โฟลเดอร์ `.next` จะชนกัน)

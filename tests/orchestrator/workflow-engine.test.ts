@@ -10,6 +10,7 @@ const scratchRuns = await mkdtemp(path.join(tmpdir(), "agent-runs-test-"));
 const scratchProject = await mkdtemp(path.join(tmpdir(), "agent-project-test-"));
 process.env.AGENT_RUNS_DIR = scratchRuns;
 process.env.AGENT_OFFICE_ROOT = scratchProject;
+process.env.AGENT_EXECUTABLE_ROLES = "ba,sa";
 
 await mkdir(path.join(scratchProject, "agent-config"), { recursive: true });
 await mkdir(path.join(scratchProject, ".claude", "agents"), { recursive: true });
@@ -53,6 +54,7 @@ const realAgentState = await readFile(
 await writeFile(path.join(scratchProject, "scripts", "agent-state.mjs"), realAgentState, "utf8");
 const schema = await readFile(path.resolve("schemas/agent-handoff.schema.json"), "utf8");
 await writeFile(path.join(scratchProject, "schemas", "agent-handoff.schema.json"), schema, "utf8");
+await writeFile(path.join(scratchProject, "schemas", "qa-artifact.schema.json"), await readFile("schemas/qa-artifact.schema.json"));
 
 const { runWorkflow } = await import("../../orchestrator/workflow-engine.ts");
 const { publishProjectOutputs } = await import("../../orchestrator/project-output.ts");
@@ -233,7 +235,40 @@ test("BA, SA and Tester without developers only prepare test cases", async () =>
   assert.equal(result.stages.signoff, undefined);
 });
 
-test("phase 1-2 executes only BA and SA", async () => {
+test("project selection authorizes all eight roles independently of CLI defaults", async () => {
+  const workflow = defaultWorkflow();
+  workflow.disabled = workflow.disabled.concat(["test-plan", "functional-test-cases", ...Object.keys(workflow.dependencies)
+    .filter(id => id.includes("test") || id === "regression" || id === "automation-test-prep")]);
+  const snapshot = path.join(scratchProject, "project-selection.json");
+  const content = await readFile(requirementFile, "utf8");
+  await writeFile(snapshot, JSON.stringify({ projectId: "demo", version: 1, content, workflow }));
+  const roles = ["ba", "sa", "ux-ui", "frontend", "backend", "reviewer", "devops", "tester"] as const;
+  const seen = new Set<string>();
+  const result = await runWorkflow({
+    runId: "test-project-selection", requirementPath: requirementFile, requirementSnapshotPath: snapshot,
+    roles: [...roles], autoApprove: true,
+  }, silent, undefined, async request => {
+    seen.add(request.role);
+    const response = await fakeRunner(request);
+    const outputs: Record<string, Record<string, unknown>> = {
+      sa: { "architecture.json": {}, "implementation-plan.json": { tasks: [{ owner: "backend" }, { owner: "frontend" }] } },
+      "ux-ui": { "design-spec.json": { screens: ["Home"] } },
+      reviewer: { "review-report.json": { testableBuild: true } },
+    };
+    if (outputs[request.role]) response.handoff!.artifacts = Object.entries(outputs[request.role]).map(([name, value]) => ({
+      name, path: ".agent-office/artifacts/" + name, mediaType: "application/json", content: JSON.stringify(value),
+    }));
+    if (request.role === "tester") response.handoff!.artifacts = [{
+      name: "requirement-review.json", path: ".agent-office/artifacts/qa/test-project-selection/requirement-review/0/requirement-review.json",
+      mediaType: "application/json", content: JSON.stringify({ findings: [] }),
+    }];
+    return response;
+  });
+  assert.equal(result.status, "completed", result.message);
+  assert.deepEqual(seen, new Set(roles));
+});
+
+test("explicit BA/SA execution scope runs only BA and SA", async () => {
   assert.deepEqual([...EXECUTABLE_ROLES], ["ba", "sa"]);
 
   calls.length = 0;
@@ -391,6 +426,28 @@ test("external artifact allows SA to run when BA is disabled", async () => {
     if (previous === undefined) delete process.env.AGENT_TEAM_CONFIG;
     else process.env.AGENT_TEAM_CONFIG = previous;
   }
+});
+
+test("project reuse validates the previous BA handoff and runs SA with the new run ID", async () => {
+  const content = await readFile(requirementFile, "utf8");
+  const baHandoff = makeHandoff({ role: "ba", taskId: "ba-ba", runId: "prior-ba" });
+  const before = { version: 1, content, report: "# Requirements", baHandoff,
+    artifacts: { "requirements.json": baHandoff.artifacts[0].content } };
+  const snapshot = path.join(scratchProject, "project-ba-reuse.json");
+  await writeFile(snapshot, JSON.stringify({ projectId: "demo", version: 1, content, before, workflow: defaultWorkflow() }));
+  const result = await runWorkflow({
+    runId: "project-reuse", requirementPath: requirementFile, requirementSnapshotPath: snapshot,
+    roles: ["ba", "sa"], autoApprove: true, stopAfter: "sa",
+  }, silent, undefined, async request => {
+    assert.equal(request.role, "sa");
+    return fakeRunner(request);
+  });
+  assert.equal(result.status, "completed");
+  assert.equal(result.handoffs["ba-ba"].runId, "project-reuse");
+  assert.match(result.stages.ba.summary, /prior-ba/);
+  assert.equal(result.usage?.executions, 1);
+  assert.equal(await readFile(path.join(result.runDir, ".agent-office/artifacts/requirements.json"), "utf8"),
+    baHandoff.artifacts[0].content);
 });
 
 test("artifact reuse avoids second LLM call when input is unchanged", async () => {

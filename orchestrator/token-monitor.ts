@@ -10,7 +10,7 @@ export interface UsageSummary {
   totalCacheCreationInputTokens: number;
   totalCostUsd: number | null;
   executions: number;
-  perAgent: Record<string, { input: number; output: number; costUsd: number | null; executions: number }>;
+  perAgent: Record<string, { input: number; output: number; cacheRead?: number; cacheCreate?: number; costUsd: number | null; executions: number }>;
   updatedAt: string;
 }
 
@@ -60,6 +60,8 @@ export function summarizeUsage(records: AgentRunResult[]): UsageSummary {
     const agent = (summary.perAgent[role] ??= { input: 0, output: 0, costUsd: null, executions: 0 });
     agent.input += input;
     agent.output += output;
+    agent.cacheRead = (agent.cacheRead ?? 0) + cacheRead;
+    agent.cacheCreate = (agent.cacheCreate ?? 0) + cacheCreate;
     agent.executions += 1;
     if (cost !== null) agent.costUsd = (agent.costUsd ?? 0) + cost;
   }

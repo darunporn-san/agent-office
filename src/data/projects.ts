@@ -57,7 +57,13 @@ export interface RequirementRunSnapshot {
   workflow?: import("./workflow").WorkflowConfig;
   version: number;
   content: string;
-  before?: { version: number; content: string; report: string; artifacts?: Record<string, string> };
+  before?: {
+    version: number;
+    content: string;
+    report: string;
+    artifacts?: Record<string, string>;
+    baHandoff?: import("../../orchestrator/types").Handoff;
+  };
 }
 
 export const REQUIREMENT_RUN_SNAPSHOT = "requirement-input.json";

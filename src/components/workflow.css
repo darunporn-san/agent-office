@@ -65,6 +65,29 @@
   padding: 5px 9px;
 }
 
+.wf-filter {
+  display: inline-flex;
+  border: 1px solid #39485b;
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+.wf-filter button {
+  border: none;
+  border-radius: 0;
+  color: var(--muted);
+}
+
+.wf-filter button + button {
+  border-left: 1px solid #39485b;
+}
+
+.wf-filter button[aria-pressed="true"] {
+  background: #2d4258;
+  color: var(--cyan);
+  font-weight: 600;
+}
+
 .wf-toolbar .wf-save {
   color: #241b16;
   background: var(--cyan);
@@ -144,9 +167,9 @@
 .wf-node strong { color: var(--text); font-size: 14px; }
 .wf-node small { font-size: 12px; }
 .wf-node[aria-pressed="true"] { outline: 3px solid #fff; outline-offset: 4px; }
-.wf-node.off, .wf-node.locked { color: #8293a4 !important; background: #19212b; }
+.wf-node.off, .wf-node.locked, .wf-node:disabled { color: #8293a4 !important; background: #19212b; }
 .wf-node.off { border-style: dashed; }
-.wf-node.locked { opacity: .55; cursor: default; }
+.wf-node.locked, .wf-node:disabled { opacity: .55; cursor: default; }
 .wf-node.running { animation: wf-pulse 1s alternate infinite; }
 @keyframes wf-pulse { to { box-shadow: 0 0 18px currentColor; } }
 .wf-status { position: absolute; right: 8px; top: 5px; font-size: 15px; color: var(--green); }

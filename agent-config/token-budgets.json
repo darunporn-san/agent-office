@@ -1,7 +1,7 @@
 {
   "warningOnly": true,
   "agents": {
-    "ba": { "inputTarget": 6000, "outputTarget": 2000, "maxRetry": 1, "timeoutMs": 120000 },
+    "ba": { "inputTarget": 6000, "outputTarget": 2000, "maxRetry": 1, "timeoutMs": 300000 },
     "sa": { "inputTarget": 10000, "outputTarget": 3000, "maxRetry": 1, "timeoutMs": 180000 },
     "ux-ui": { "inputTarget": 8000, "outputTarget": 3000, "maxRetry": 1, "timeoutMs": 180000 },
     "backend": { "inputTarget": 20000, "outputTarget": 4000, "maxRetry": 2, "timeoutMs": 300000 },
