@@ -150,3 +150,4 @@ node scripts/agent-state.mjs finish <runDir> <pass|fail> <summary>
 - ยังไม่มี Git ใน workspace จึงใช้ changed-files manifest แทน Git diff
 - Requirement version control เต็มรูปแบบยังเป็นงาน phase ถัดไป (ตอนนี้รองรับ delta input + reuse)
 - อย่ารัน `npm run build` ขณะที่ `npm run dev` เปิดอยู่ (โฟลเดอร์ `.next` จะชนกัน)
+"# agent-office" 
