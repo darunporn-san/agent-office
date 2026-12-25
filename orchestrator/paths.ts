@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { RUN_ID_PATTERN, runDir, runsRoot } from "../src/lib/runner.ts";
 import type { RoleKey } from "./types.ts";
+import { QA_TASKS } from "../src/data/qa.ts";
 
 function findProjectRoot(): string {
   if (process.env.AGENT_OFFICE_ROOT) return path.resolve(process.env.AGENT_OFFICE_ROOT);
@@ -31,7 +32,7 @@ const ARTIFACT_NAMES: Record<RoleKey, string[]> = {
   backend: ["backend-result.json", "changed-files.json"],
   frontend: ["frontend-result.json", "changed-files.json"],
   reviewer: ["review-report.json"],
-  tester: ["test-report.json", "bug-report.json"],
+  tester: [...new Set([...QA_TASKS.flatMap(task => task.outputArtifacts), "test-cases.json", "bug-report.json"])],
   devops: ["deployment-report.json"],
 };
 

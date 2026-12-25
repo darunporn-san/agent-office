@@ -129,13 +129,13 @@ switch (command) {
     state = load();
     state.awaitingApproval = false;
     if (decision === "approve") {
-      record(state, "02-approval", "Human", "อนุมัติ architecture แล้ว");
+      record(state, "01-approval", "Human", "อนุมัติ Requirement และ Acceptance Criteria แล้ว");
     } else {
       const reason =
         decision === "reject"
-          ? "ไม่อนุมัติ architecture — หยุดก่อนเขียนโค้ด"
-          : `หมดเวลารออนุมัติ (${timeoutMinutes} นาที) — หยุดก่อนเขียนโค้ด`;
-      record(state, "02-approval", "Human", reason, "failed");
+          ? "ไม่อนุมัติ Requirement — หยุดก่อนออกแบบ"
+          : `หมดเวลารออนุมัติ Requirement (${timeoutMinutes} นาที)`;
+      record(state, "01-approval", "Human", reason, "failed");
       state.result = { passed: false, summary: reason };
       state.finished = true;
       state.active = [];

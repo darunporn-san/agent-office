@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { NextResponse } from "next/server";
-import { agents as MODEL_MAP } from "@/config/agents";
+import { agents as MODEL_MAP, modelLabel } from "@/config/agents";
 import type { TeamMember } from "@/data/types";
 
 export const runtime = "nodejs";
@@ -31,7 +31,7 @@ export async function GET() {
     role === "UX/UI" ? "ux-ui" : (role.toLowerCase() as keyof typeof MODEL_MAP);
   const members: TeamMember[] = TEAM.filter(
     (member) => enabled[roleKey(member.role)]?.enabled ?? true,
-  ).map((member) => ({ ...member, model: MODEL_MAP[roleKey(member.role)], enabled: true }));
+  ).map((member) => ({ ...member, model: modelLabel(roleKey(member.role)), enabled: true }));
 
   return NextResponse.json({ members });
 }

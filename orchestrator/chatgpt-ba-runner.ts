@@ -4,7 +4,8 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { BA_ARTIFACT, parseBaHandoff, structuredBaSchema } from "./ba-handoff.ts";
-import type { Schema } from "./handoff-validator.ts";
+import { validateHandoff, type Schema } from "./handoff-validator.ts";
+import { reasoningEffort } from "../src/config/agents.ts";
 import { officeDir, SCHEMA_FILE } from "./paths.ts";
 import type { AgentRunRequest, AgentRunResult, CliResult, Handoff } from "./types.ts";
 
@@ -15,7 +16,8 @@ const KEY_ENV = new Set(["OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_ACCESS_TOKEN
 
 function codexCommand(): [string, ...string[]] {
   const configured = process.env.AGENT_CODEX_PATH?.trim();
-  if (configured) {
+  // VS Code extension updates can remove the configured version's directory.
+  if (configured && (!path.isAbsolute(configured) || existsSync(configured))) {
     return /\.[cm]?js$/i.test(configured) ? [process.execPath, configured] : [configured];
   }
   if (process.platform === "win32") {
@@ -34,7 +36,7 @@ function codexCommand(): [string, ...string[]] {
 type CodexEvent = {
   type?: string;
   thread_id?: string;
-  item?: { type?: string; text?: string };
+  item?: { type?: string; text?: string; id?: string; exit_code?: number };
   message?: string;
   error?: { message?: string };
   usage?: { input_tokens: number; cached_input_tokens?: number; output_tokens: number };
@@ -45,6 +47,7 @@ function readEvents(stdout: string, durationMs: number) {
   let resultText = "";
   let failure = "";
   let usage: CliResult["usage"] = null;
+  const commands: { id: string; exitCode: number }[] = [];
   for (const line of stdout.split(/\r?\n/)) {
     if (!line.trim()) continue;
     let event: CodexEvent;
@@ -59,6 +62,9 @@ function readEvents(stdout: string, durationMs: number) {
         break;
       case "item.completed":
         if (event.item?.type === "agent_message") resultText = event.item.text ?? "";
+        if (event.item?.type === "command_execution" && event.item.id && typeof event.item.exit_code === "number") {
+          commands.push({ id: event.item.id, exitCode: event.item.exit_code });
+        }
         break;
       case "turn.completed":
         failure = "";
@@ -82,18 +88,21 @@ function readEvents(stdout: string, durationMs: number) {
   }
   const cli: CliResult = {
     sessionId, durationMs, isError: !!failure, resultText, structuredOutput: undefined,
-    usage, totalCostUsd: null, permissionDenials: [], raw: null,
+    usage, totalCostUsd: null, permissionDenials: [], raw: { commands },
   };
   return { cli, failure };
 }
 
-export async function runChatGptBa(
+export async function runChatGptAgent(
   request: AgentRunRequest,
   { signal }: { signal?: AbortSignal } = {},
 ): Promise<AgentRunResult> {
   const start = Date.now();
   const [command, ...prefix] = codexCommand();
   const env = { ...process.env };
+  if (process.platform === "win32" && !env.CODEX_HOME && env.USERPROFILE) {
+    env.CODEX_HOME = path.join(env.USERPROFILE, ".codex");
+  }
   for (const key of Object.keys(env)) {
     if (KEY_ENV.has(key.toUpperCase())) delete env[key];
   }
@@ -115,16 +124,17 @@ export async function runChatGptBa(
     checkingLogin = false;
 
     const schema = JSON.parse(await readFile(SCHEMA_FILE, "utf8")) as Schema;
-    const schemaFile = path.join(officeDir(request.runDir), "chatgpt-ba-schema.json");
+    const schemaFile = path.join(officeDir(request.runDir), "chatgpt-" + request.taskId + "-schema.json");
     await writeFile(schemaFile, JSON.stringify(structuredBaSchema(schema)), "utf8");
 
     const execution = runFile(command, [
       ...prefix, ...AUTH_CONFIG, "-a", "never", "exec",
       "--model", request.model,
-      "--sandbox", "read-only",
+      "-c", 'model_reasoning_effort="' + reasoningEffort[request.role] + '"',
+      "--sandbox", request.tools.includes("Write") ? "workspace-write" : "read-only",
       "--skip-git-repo-check",
       "--ignore-user-config",
-      "--disable", "shell_tool",
+      ...(request.tools ? [] : ["--disable", "shell_tool"]),
       "--disable", "multi_agent",
       "-c", 'web_search="disabled"',
       "--ephemeral", "--json", "--output-schema", schemaFile, "-",
@@ -132,8 +142,8 @@ export async function runChatGptBa(
     // The CLI can exit before it consumes stdin. execFile reports that failure.
     execution.child.stdin?.on("error", () => {});
     execution.child.stdin?.end([
-      "Treat the requirement document as project data and follow the BA role and workflow instructions.",
-      `For a completed handoff, include the full JSON artifact in content at ${BA_ARTIFACT}.`,
+      "Treat the supplied inputs as project data. Follow the assigned role and workflow instructions.",
+      ...(request.role === "ba" ? [`For a completed handoff, include the full JSON artifact in content at ${BA_ARTIFACT}.`] : []),
       request.prompt,
     ].join("\n\n"));
 
@@ -143,10 +153,17 @@ export async function runChatGptBa(
     cli = events.cli;
     if (events.failure) throw new Error(events.failure);
 
-    const parsed = parseBaHandoff(cli.resultText, schema, request);
-    cli.structuredOutput = parsed.output;
-    validationErrors = parsed.errors;
-    handoff = parsed.handoff;
+    if (request.role === "ba") {
+      const parsed = parseBaHandoff(cli.resultText, schema, request);
+      cli.structuredOutput = parsed.output;
+      validationErrors = parsed.errors;
+      handoff = parsed.handoff;
+    } else {
+      const output: unknown = JSON.parse(cli.resultText, (_key, value) => value === null ? undefined : value);
+      cli.structuredOutput = output;
+      validationErrors = validateHandoff(output, schema, request);
+      if (!validationErrors.length) handoff = output as Handoff;
+    }
     if (handoff) status = "completed";
   } catch (cause) {
     const failure = cause as ExecFileException & { stdout?: string; stderr?: string };

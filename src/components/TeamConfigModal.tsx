@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { agents, BA_MODELS, isBaModel, type BaModel } from "@/config/agents";
 import type { TeamRole } from "@/data/projects";
 
 async function apiError(response: Response, fallback: string): Promise<string> {
@@ -20,7 +19,6 @@ export function TeamConfigModal({
 }) {
   const [roles, setRoles] = useState<TeamRole[] | null>(null);
   const [enabled, setEnabled] = useState<Record<string, boolean>>({});
-  const [baModel, setBaModel] = useState<BaModel>(agents.ba);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -30,11 +28,10 @@ export function TeamConfigModal({
       try {
         const response = await fetch(`/api/projects/${projectId}/team`, { cache: "no-store" });
         if (!response.ok) throw new Error(await apiError(response, "Could not load team"));
-        const data = (await response.json()) as { roles: TeamRole[]; baModel: BaModel };
+        const data = (await response.json()) as { roles: TeamRole[] };
         if (cancelled) return;
         setRoles(data.roles);
         setEnabled(Object.fromEntries(data.roles.map((role) => [role.key, role.enabled])));
-        setBaModel(data.baModel);
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : String(err));
       }
@@ -53,6 +50,10 @@ export function TeamConfigModal({
   }, [onClose, saving]);
 
   const enabledKeys = roles?.filter((role) => enabled[role.key]).map((role) => role.key) ?? [];
+  const runnable = roles?.filter((role) => enabled[role.key] && role.available) ?? [];
+  const tester = runnable.find((role) => role.key === "tester");
+  const hasDeveloper = runnable.some((role) => role.key === "frontend" || role.key === "backend");
+  const hasReviewer = runnable.some((role) => role.key === "reviewer");
 
   async function save() {
     setSaving(true);
@@ -61,7 +62,7 @@ export function TeamConfigModal({
       const response = await fetch(`/api/projects/${projectId}/team`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled, baModel }),
+        body: JSON.stringify({ enabled }),
       });
       if (!response.ok) throw new Error(await apiError(response, "Could not save team"));
       const data = (await response.json()) as { roles: TeamRole[] };
@@ -82,7 +83,9 @@ export function TeamConfigModal({
         aria-labelledby="team-title"
       >
         <h3 id="team-title">♙ Configure team</h3>
-        <p className="modal-note">Choose which agents take part in this project&apos;s workflow.</p>
+        <p className="modal-note">
+          หลังอนุมัติ Requirement ระบบจะเริ่มงานตามบทบาทที่เลือก
+        </p>
 
         {!roles && !error && <p className="muted">Loading...</p>}
         {roles && (
@@ -99,7 +102,7 @@ export function TeamConfigModal({
                   <strong>{role.role}</strong>
                   <span className="muted">{role.name}</span>
                   <span className="agent-model">
-                    {role.key === "ba" ? BA_MODELS[baModel] : role.model}
+                    {role.available ? role.model : "ยังไม่เปิดให้รัน"}
                   </span>
                 </label>
               </li>
@@ -108,28 +111,21 @@ export function TeamConfigModal({
         )}
 
         {roles && (
-          <>
-            <label className="team-model">
-              BA model
-              <select
-                className="pj-select"
-                value={baModel}
-                disabled={saving}
-                onChange={(event) => {
-                  if (isBaModel(event.target.value)) setBaModel(event.target.value);
-                }}
-              >
-                {Object.entries(BA_MODELS).map(([model, label]) => (
-                  <option value={model} key={model}>{label}</option>
-                ))}
-              </select>
-            </label>
-            <p className="modal-note">
-              {enabledKeys.length} / {roles.length} enabled for the next run
-              <br />
-              Only roles allowed by <code>AGENT_EXECUTABLE_ROLES</code> actually run (default: BA, SA).
-            </p>
-          </>
+          <div className="team-scope" aria-live="polite">
+            <strong>รอบถัดไป · {runnable.map((role) => role.role).join(" + ") || "ยังไม่มี Agent ที่รันได้"}</strong>
+            {tester && (
+              <p>
+                {!enabled.ba || !runnable.some((role) => role.key === "ba")
+                  ? "Tester ต้องใช้ Acceptance Criteria จาก BA กรุณาเปิด BA"
+                  : !hasDeveloper || !tester.canExecuteTests
+                    ? "Tester · ตรวจ Requirement วางแผน และเขียน Functional Test Cases แยกไฟล์ตามงานที่เปิดไว้"
+                    : hasReviewer
+                      ? "Tester · เตรียม Test Case แล้วรันเมื่อ Review ยืนยันว่า Build พร้อม"
+                      : "Tester · เปิด Reviewer เพื่อยืนยันว่า Build พร้อมก่อนรันทดสอบ"}
+              </p>
+            )}
+            {enabledKeys.length > runnable.length && <p>บทบาทที่เซิร์ฟเวอร์ยังไม่เปิดให้รันจะถูกข้าม</p>}
+          </div>
         )}
 
         {error && <div className="pj-error" role="alert">{error}</div>}

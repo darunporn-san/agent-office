@@ -51,7 +51,9 @@ function resolveExecutableRoles(): readonly RoleKey[] {
 
 export const EXECUTABLE_ROLES: readonly RoleKey[] = resolveExecutableRoles();
 
-export function isExecutableInPhase(role: RoleKey): boolean {
+export function isExecutableInPhase(role: RoleKey, stageId?: string): boolean {
+  // A selected Tester can prepare cases without any execution tools by default.
+  if (role === "tester" && stageId === "test-plan" && !process.env.AGENT_EXECUTABLE_ROLES) return true;
   return EXECUTABLE_ROLES.includes(role);
 }
 
@@ -59,8 +61,8 @@ const ROLE_TOOLS: Record<RoleKey, { tools: string[]; writeAccess: boolean }> = {
   ba: { tools: [], writeAccess: false },
   // BA/SA เป็น plan-only ใน Phase 1–2: orchestrator ส่ง artifact ที่เกี่ยวข้องให้ใน context
   // จึงไม่ให้ file tools เพื่อป้องกันการ scan repository และ workspace อื่น
-  sa: { tools: ["Read", "Grep", "Glob"], writeAccess: false },
-  "ux-ui": { tools: ["Read", "Grep", "Glob"], writeAccess: false },
+  sa: { tools: [], writeAccess: false },
+  "ux-ui": { tools: [], writeAccess: false },
   backend: { tools: ["Read", "Grep", "Glob", "Edit", "Write", "Bash"], writeAccess: true },
   frontend: { tools: ["Read", "Grep", "Glob", "Edit", "Write", "Bash"], writeAccess: true },
   reviewer: { tools: ["Read", "Grep", "Glob", "Bash"], writeAccess: false },

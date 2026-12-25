@@ -294,9 +294,16 @@ export function RequirementIntakePanel({
           </p>
         )}
       </div>
-      {!!requirement?.versions?.length && (
-        <details className="requirement-versions">
-          <summary>Version history ({requirement.versions.length})</summary>
+    </Panel>
+  );
+}
+
+export function RequirementHistory({ projectId, requirement }: { projectId: string; requirement: RequirementInfo | null }) {
+  return (
+    <Panel icon="⑂" title="Requirement Control">
+      {requirement?.versions?.length ? (
+        <div className="requirement-versions">
+          <strong>Versions ({requirement.versions.length})</strong>
           <ul>
             {requirement.versions.map((entry) => (
               <li key={entry.version}>
@@ -307,7 +314,9 @@ export function RequirementIntakePanel({
               </li>
             ))}
           </ul>
-        </details>
+        </div>
+      ) : (
+        <p className="office-note">ยังไม่มีประวัติเวอร์ชัน</p>
       )}
     </Panel>
   );

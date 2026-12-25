@@ -5,10 +5,12 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties, type Mous
 import type { ProjectInfo, RequirementInfo, TeamRole } from "@/data/projects";
 import { activeOf, applyRun, liveWorkflow, runActivities, type ProjectRunIndex, type RunSnapshot } from "@/data/run";
 import type { Agent } from "@/data/types";
-import { Panel, ProjectOverviewPanel, RequirementIntakePanel } from "./Panels";
-import { PixelDesk, PixelFace } from "./PixelScene";
+import "./office.css";
+import { Panel, ProjectOverviewPanel, RequirementHistory, RequirementIntakePanel } from "./Panels";
+import { PixelCorner, PixelDesk, PixelFace } from "./PixelScene";
 import { TeamConfigModal } from "./TeamConfigModal";
 import { TopBar } from "./TopBar";
+import { WorkflowCanvas } from "./WorkflowCanvas";
 
 const STATUS_LABEL = {
   working: "Working",
@@ -41,6 +43,8 @@ function toAgent(member: TeamRole): Agent {
 }
 
 export function AgentOffice({ project, openTeamConfig = false }: { project: ProjectInfo; openTeamConfig?: boolean }) {
+  const [workflow, showWorkflow] = useState(false);
+  const [workflowDirty, setWorkflowDirty] = useState(false);
   const [team, setTeam] = useState<TeamRole[] | null>(null);
   const [teamError, setTeamError] = useState<string | null>(null);
   const [requirement, setRequirement] = useState<RequirementInfo | null>(null);
@@ -137,7 +141,8 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
         const response = await fetch(`/api/run/${encodeURIComponent(latest.runId)}?${projectQuery}`, options);
         if (!response.ok) return;
         const snapshot = await response.json() as RunSnapshot;
-        if (!controller.signal.aborted && !requestedRun.current && snapshot.state?.finished) {
+        if (!controller.signal.aborted && !requestedRun.current && (snapshot.state?.finished || snapshot.state?.awaitingApproval)) {
+          if (snapshot.state.awaitingApproval) followedId.current = snapshot.runId;
           setRun((current) => current ?? snapshot);
           setRunError(snapshot.state.error ?? null);
         }
@@ -323,6 +328,8 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
     };
   });
   const enabledAgents = officeAgents.filter((agent) => agent.enabled);
+  const caseOnly = team?.some((member) => member.key === "tester" && member.enabled && member.available) &&
+    !team.some((member) => member.enabled && member.available && ["backend", "frontend"].includes(member.key));
   const feed = runState ? runActivities(runState) : [];
   const steps = runState ? liveWorkflow(runState) : [];
   const workingCount = new Set(activeStages.map((stage) => stage.role)).size;
@@ -343,14 +350,14 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
   const teamMessage = teamError ?? (team ? "ยังไม่มี Agent ที่เปิดใช้งาน" : "กำลังโหลดการตั้งค่าทีม...");
 
   return (
-    <div className="desktop">
+    <div className="desktop office-desktop">
       <TopBar active="dashboard" projectView>
-        <Link href="/" className="project-select" title="กลับไปหน้ารวมโปรเจกต์">▣ Project: {project.name}</Link>
+        <Link href="/" className="project-select" title="กลับไปหน้ารวมโปรเจกต์">▣ {project.name}</Link>
       </TopBar>
 
       <div className="dashboard">
         <aside className="col-left">
-          <Panel icon="♙" title={team ? `TEAM (${enabledAgents.length})` : "TEAM"}>
+          <Panel icon="♙" title={team ? `TEAM STATUS (${enabledAgents.length})` : "TEAM"}>
             <div className="team-list">
               {enabledAgents.length === 0 && <p className="office-note">{teamMessage}</p>}
               {enabledAgents.map((agent) => (
@@ -358,12 +365,12 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
                   <PixelFace role={agent.role} color={agent.color} />
                   <div className="agent-copy">
                     <div className="agent-name">{agent.role}</div>
-                    <div className="agent-role">
+                    <div className="agent-role" title={agent.model}>
                       {agent.name}
                       <span className="agent-model"> · {agent.model}</span>
                     </div>
                   </div>
-                  {agent.reported && <span className={`status ${agent.status}`}>{STATUS_LABEL[agent.status]}</span>}
+                  <span className={`status ${agent.status}`}>{agent.reported ? STATUS_LABEL[agent.status] : "IDLE"}</span>
                 </div>
               ))}
             </div>
@@ -413,38 +420,49 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
               <p className="office-note">{runIndex ? "ยังไม่มีรอบงาน" : "กำลังโหลดประวัติ…"}</p>
             )}
           </Panel>
+          <PixelCorner />
         </aside>
 
         <main className="col-main">
           <section className="project-card">
-            <span className="project-icon" aria-hidden="true">▣</span>
             <div className="project-title">
               <h1>Project: {project.name}</h1>
               {project.description && <p>{project.description}</p>}
             </div>
-            <div className="project-chips">
-              {requirement?.exists && (
-                <div className="info-chip"><i>▤</i><span>REQUIREMENT<b>{requirement.file}</b></span></div>
-              )}
-              {runId && <div className="info-chip"><i>▷</i><span>RUN ID<b>{runId}</b></span></div>}
-            </div>
+            <dl className="run-metrics">
+              <div><dt>Agents</dt><dd>{enabledAgents.length}</dd></div>
+              <div><dt>Working</dt><dd>{workingCount}</dd></div>
+              <div><dt>Completed</dt><dd>{completedCount}</dd></div>
+              <div><dt>Tokens</dt><dd>{tokens?.toLocaleString() ?? "—"}</dd></div>
+            </dl>
           </section>
 
           <section className="panel office-window">
             <header className="panel-head">
-              <span className="panel-icon" aria-hidden="true">▦</span>
-              <h2>Virtual Office — Floor 1</h2>
+              <div className="wf-tabs" role="tablist" aria-label="Project view">
+                <button role="tab" aria-selected={!workflow} onClick={() => showWorkflow(false)}>
+                  <span className="panel-icon" aria-hidden="true">▦</span> Virtual Office
+                </button>
+                <button role="tab" aria-selected={workflow} onClick={() => showWorkflow(true)}>
+                  Workflow{workflowDirty ? " •" : ""}
+                </button>
+              </div>
               <div className="panel-right">
+                <span role="status" className={`run-badge ${runTone}`}>{runLabel}</span>
                 <button type="button" className="mini-btn cyan" onClick={() => setTeamModal(true)}>♙ Configure Team</button>
               </div>
             </header>
-            {officeAgents.length > 0 && (
+            <div role="tabpanel" hidden={!workflow}>
+              <WorkflowCanvas projectId={project.id} team={team ?? []} state={runState} visible={workflow} onDirty={setWorkflowDirty} />
+            </div>
+            {!workflow && officeAgents.length > 0 && (
               <div className="office-floor">
                 {officeAgents.map((agent) => {
                   const disabled = !agent.enabled && agent.status !== "working";
                   const appearance = disabled ? "skipped" : agent.status;
                   const color = disabled ? "#8295a9" : agent.color;
-                  const label = disabled ? "Disabled" : agent.reported ? STATUS_LABEL[agent.status] : agent.name;
+                  const label = disabled ? "Disabled" : agent.reported ? STATUS_LABEL[agent.status]
+                    : agent.role === "Tester" && caseOnly ? "Test Case เท่านั้น" : "IDLE";
                   return (
                     <article
                       className={`desk ${appearance}`}
@@ -464,11 +482,14 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
                 })}
               </div>
             )}
-            {awaiting && run?.review && (run.review.architecture || run.review.openapi) && (
+            {awaiting && (
               <div className="approval-card">
-                <div className="approval-title">ตรวจ Architecture ก่อนอนุมัติให้เขียนโค้ด</div>
-                {run.review.architecture && <pre>{run.review.architecture}</pre>}
-                {run.review.openapi && <pre>{run.review.openapi}</pre>}
+                <div className="approval-title">ตรวจ Requirement และ Acceptance Criteria ก่อนเริ่มออกแบบ</div>
+                {run?.baOutput && (
+                  <a className="mini-btn cyan" href={run.baOutput.url + "&preview=1"} target="_blank" rel="noreferrer">
+                    อ่านเอกสาร BA รอบนี้
+                  </a>
+                )}
               </div>
             )}
             <div className="office-actions">
@@ -476,17 +497,19 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
                 type="button"
                 className={following ? undefined : "primary"}
                 onClick={following ? stopFollowing : () => void followRun()}
-                disabled={starting}
+                disabled={starting || (!following && workflowDirty)}
               >
                 {following ? "Stop Following" : starting ? "Starting..." : runFinished ? "Start New Run" : "Follow Run"}
               </button>
+              {workflowDirty && <span>บันทึก Workflow ก่อนเริ่มรอบใหม่</span>}
               {awaiting && (
                 <>
-                  <button type="button" className="approve" onClick={() => void decide("approve")} disabled={deciding}>✓ Approve</button>
+                  <button type="button" className="approve" onClick={() => void decide("approve")} disabled={deciding || !run?.baOutput}>✓ Approve</button>
                   <button type="button" className="reject" onClick={() => void decide("reject")} disabled={deciding}>✕ Reject</button>
                 </>
               )}
-              <span role="status" className={`run-badge ${runTone}`}>{runLabel}</span>
+              {runId && <code className="run-reference" title={runId}>{runId}</code>}
+              {usage?.totalCostUsd != null && <span>${usage.totalCostUsd.toFixed(4)}</span>}
             </div>
             {!run && (
               <p className="office-note">Follow Run จะเริ่มรอบจาก requirement.md หรือติดตามรอบของโปรเจกต์นี้ที่กำลังทำงานอยู่</p>
@@ -496,65 +519,66 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
             {decisionError && <p className="run-error" role="alert">{decisionError}</p>}
           </section>
 
-          <Panel icon="▤" title="Artifacts">
-            {baOutput ? (
-              <>
-                <div className="ba-output">
-                  <div>
-                    <div className="ba-output-file">{baOutput.file}</div>
-                    <small className="artifact-run" title={baOutput.runId}>
-                      {baOutput.runId === runId ? "BA Output ของรอบที่เปิดอยู่" : "BA Output ล่าสุด"}
-                    </small>
-                  </div>
-                  <div className="ba-output-actions">
-                    <a className="mini-btn cyan" href={baOutput.url} target="_blank" rel="noreferrer">Open Markdown</a>
-                    <a
-                      className="mini-btn"
-                      href={baOutput.downloadUrl}
-                      download={baOutput.file}
-                      onClick={(event) => void saveBaOutput(event)}
-                      aria-disabled={savingOutput}
-                    >
-                      {savingOutput ? "Saving..." : "Download"}
-                    </a>
-                  </div>
+          <div className="office-updates">
+            <Panel icon="▤" title="Live Feed">
+              {feed.length > 0 ? (
+                <div className="feed">
+                  {feed.map((activity) => (
+                    <div className="feed-row" key={activity.id}>
+                      <span className={`feed-dot ${activity.tone}`} />
+                      <span className="feed-time">{activity.time}</span>
+                      <span className="feed-agent">{activity.agent}</span>
+                      <span className="feed-message">{activity.message}</span>
+                    </div>
+                  ))}
                 </div>
-                {outputMessage && (
-                  <p className={outputMessage.error ? "run-error" : "office-note"} role={outputMessage.error ? "alert" : "status"}>
-                    {outputMessage.text}
-                  </p>
-                )}
-              </>
-            ) : (
-              <p className="office-note">{runIndex ? "ยังไม่มีไฟล์ผลลัพธ์จาก BA" : indexError ? "โหลดไฟล์ผลลัพธ์ไม่ได้" : "กำลังโหลดไฟล์ผลลัพธ์…"}</p>
-            )}
-          </Panel>
-
-          <Panel icon="▤" title="Live Feed">
-            {feed.length > 0 ? (
-              <div className="feed">
-                {feed.map((activity) => (
-                  <div className="feed-row" key={activity.id}>
-                    <span className={`feed-dot ${activity.tone}`} />
-                    <span className="feed-time">{activity.time}</span>
-                    <span className="feed-agent">{activity.agent}</span>
-                    <span className="feed-message">{activity.message}</span>
+              ) : (
+                <p className="office-note">ยังไม่มีเหตุการณ์ของรอบที่เปิดอยู่</p>
+              )}
+            </Panel>
+            <Panel icon="▤" title="Artifacts">
+              {run?.outputs?.map((output) => (
+                <div className="ba-output" key={output.url}>
+                  <div><div className="ba-output-file">{output.file}</div><small>{output.role} · {output.stage}</small></div>
+                  <a className="mini-btn cyan" href={output.url} target="_blank" rel="noreferrer">เปิดไฟล์</a>
+                </div>
+              ))}
+              {baOutput ? (
+                <>
+                  <div className="ba-output">
+                    <div>
+                      <div className="ba-output-file">{baOutput.file}</div>
+                      <small className="artifact-run" title={baOutput.runId}>
+                        {baOutput.runId === runId ? "BA Output ของรอบที่เปิดอยู่" : "BA Output ล่าสุด"}
+                      </small>
+                    </div>
+                    <div className="ba-output-actions">
+                      <a className="mini-btn cyan" href={baOutput.url + "&preview=1"} target="_blank" rel="noreferrer">อ่านเอกสาร BA</a>
+                      <a
+                        className="mini-btn"
+                        href={baOutput.downloadUrl}
+                        download={baOutput.file}
+                        onClick={(event) => void saveBaOutput(event)}
+                        aria-disabled={savingOutput}
+                      >
+                        {savingOutput ? "Saving..." : "Download"}
+                      </a>
+                    </div>
                   </div>
-                ))}
-              </div>
-            ) : (
-              <p className="office-note">ยังไม่มีเหตุการณ์ของรอบที่เปิดอยู่</p>
-            )}
-          </Panel>
+                  {outputMessage && (
+                    <p className={outputMessage.error ? "run-error" : "office-note"} role={outputMessage.error ? "alert" : "status"}>
+                      {outputMessage.text}
+                    </p>
+                  )}
+                </>
+              ) : (
+                <p className="office-note">{runIndex ? "ยังไม่มีไฟล์ผลลัพธ์จาก BA" : indexError ? "โหลดไฟล์ผลลัพธ์ไม่ได้" : "กำลังโหลดไฟล์ผลลัพธ์…"}</p>
+              )}
+            </Panel>
+          </div>
         </main>
 
-        <aside className="col-stats">
-          <ProjectOverviewPanel
-            project={project}
-            requirement={requirement}
-            baDocument={runIndex?.projectBaDocument}
-            agentFolders={runIndex?.projectAgentFolders}
-          />
+        <aside className="col-details">
           <RequirementIntakePanel
             projectId={project.id}
             requirement={requirement}
@@ -565,24 +589,13 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
               setRequirementError(null);
             }}
           />
-          {runState && (
-            <Panel icon="▥" title="RUN STATS">
-              <div className="stat-grid">
-                <div className="stat-card green">
-                  <div><div className="stat-label">Working</div><div className="stat-value">{workingCount}</div></div>
-                </div>
-                <div className="stat-card blue">
-                  <div><div className="stat-label">Completed Steps</div><div className="stat-value">{completedCount}</div></div>
-                </div>
-                {tokens != null && (
-                  <div className="stat-card purple">
-                    <div><div className="stat-label">Tokens Used</div><div className="stat-value small">{tokens.toLocaleString()}</div></div>
-                  </div>
-                )}
-              </div>
-              {usage?.totalCostUsd != null && <p className="office-note">ค่าใช้จ่ายจริง {"$" + usage.totalCostUsd.toFixed(4)}</p>}
-            </Panel>
-          )}
+          <RequirementHistory projectId={project.id} requirement={requirement} />
+          <ProjectOverviewPanel
+            project={project}
+            requirement={requirement}
+            baDocument={runIndex?.projectBaDocument}
+            agentFolders={runIndex?.projectAgentFolders}
+          />
         </aside>
       </div>
 

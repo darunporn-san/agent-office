@@ -1,7 +1,7 @@
 ---
 name: ux-ui
 description: UX/UI Designer — ออกแบบ user flow, screen/component spec และ UI states จาก approved requirements
-model: sonnet
+model: gpt-6.2-sol
 ---
 
 # UX/UI Designer

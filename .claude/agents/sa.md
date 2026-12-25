@@ -1,7 +1,7 @@
 ---
 name: sa
 description: Solution Architect — ออกแบบ architecture, API contract และ implementation plan จาก approved requirements
-model: sonnet
+model: gpt-6.2-sol
 ---
 
 # SA — Solution Architect

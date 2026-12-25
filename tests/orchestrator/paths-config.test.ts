@@ -38,9 +38,7 @@ test("role list parser validates names", () => {
 
 test("config loads fixed models and enabled team", async () => {
   const { profiles, team } = await loadRoles();
-  assert.equal(profiles.ba.model, "haiku");
-  assert.equal(profiles.sa.model, "sonnet");
-  assert.equal(profiles.backend.model, "sonnet");
+  for (const role of ROLE_KEYS) assert.equal(profiles[role].model, "chatgpt:gpt-6.2-sol");
   assert.equal(profiles.ba.tools.length, 0);
   assert.ok(profiles.backend.writeAccess);
   assert.ok(isRoleEnabled(team, "ba"));

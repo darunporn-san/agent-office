@@ -18,7 +18,7 @@ function historyEntry({ runId, updatedAt, state }: Awaited<ReturnType<typeof lis
       : state.awaitingApproval ? "Waiting for approval" : "Running";
   return {
     runId, updatedAt, status,
-    stage: activeOf(state)[0]?.name ?? state.stages?.at(-1)?.name,
+    stage: state.awaitingApproval ? "Requirement Approval" : activeOf(state)[0]?.name ?? state.stages?.at(-1)?.name,
   };
 }
 

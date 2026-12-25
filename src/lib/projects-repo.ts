@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { agents, isBaModel, type BaModel } from "@/config/agents";
+import { agents, type BaModel } from "@/config/agents";
 import type { ProjectArtKind, ProjectInfo, ProjectStatus } from "@/data/projects";
 import { getDb } from "./db";
 import { defaultTeamEnabled, normalizeTeamEnabled, type TeamEnabled } from "./team";
@@ -116,8 +116,8 @@ export function deleteProject(id: string): boolean {
 }
 
 export function getTeamConfig(id: string): { enabled: TeamEnabled; baModel: BaModel } | null {
-  const row = getDb().prepare("SELECT team, ba_model FROM projects WHERE id = ?").get(id) as unknown as
-    | { team: string; ba_model: string }
+  const row = getDb().prepare("SELECT team FROM projects WHERE id = ?").get(id) as unknown as
+    | { team: string }
     | undefined;
   if (!row) return null;
   let enabled: TeamEnabled;
@@ -126,12 +126,12 @@ export function getTeamConfig(id: string): { enabled: TeamEnabled; baModel: BaMo
   } catch {
     enabled = defaultTeamEnabled();
   }
-  return { enabled, baModel: isBaModel(row.ba_model) ? row.ba_model : agents.ba };
+  return { enabled, baModel: agents.ba };
 }
 
-export function setTeamConfig(id: string, enabled: TeamEnabled, baModel?: BaModel) {
+export function setTeamConfig(id: string, enabled: TeamEnabled) {
   const row = getDb()
-    .prepare("UPDATE projects SET team = ?, ba_model = COALESCE(?, ba_model) WHERE id = ? RETURNING ba_model")
-    .get(JSON.stringify(enabled), baModel ?? null, id) as { ba_model: string } | undefined;
-  return row && (isBaModel(row.ba_model) ? row.ba_model : agents.ba);
+    .prepare("UPDATE projects SET team = ?, ba_model = ? WHERE id = ? RETURNING ba_model")
+    .get(JSON.stringify(enabled), agents.ba, id) as { ba_model: string } | undefined;
+  return row && agents.ba;
 }

@@ -1,7 +1,7 @@
 ---
 name: devops
 description: DevOps — build, CI/CD, deployment, smoke test และ rollback preparation หลังได้รับ approval
-model: sonnet
+model: gpt-6.2-sol
 ---
 
 # DevOps

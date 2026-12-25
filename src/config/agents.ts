@@ -1,17 +1,34 @@
-export type AgentModel = "haiku" | "sonnet" | "opus";
+export const SOL_MODEL = "gpt-6.2-sol";
+export const CHATGPT_SOL = "chatgpt:gpt-6.2-sol";
+export type AgentModel = typeof CHATGPT_SOL;
 
 export const agents = {
-  ba: "haiku",
-  sa: "sonnet",
-  "ux-ui": "sonnet",
-  backend: "sonnet",
-  frontend: "sonnet",
-  devops: "sonnet",
-  reviewer: "sonnet",
-  tester: "sonnet",
+  ba: CHATGPT_SOL,
+  sa: CHATGPT_SOL,
+  "ux-ui": CHATGPT_SOL,
+  backend: CHATGPT_SOL,
+  frontend: CHATGPT_SOL,
+  devops: CHATGPT_SOL,
+  reviewer: CHATGPT_SOL,
+  tester: CHATGPT_SOL,
 } as const satisfies Record<string, AgentModel>;
 
 type AgentKey = keyof typeof agents;
+
+export const reasoningEffort: Record<AgentKey, "low" | "medium"> = {
+  ba: "low",
+  sa: "medium",
+  "ux-ui": "low",
+  backend: "medium",
+  frontend: "medium",
+  devops: "low",
+  reviewer: "medium",
+  tester: "low",
+};
+
+export function modelLabel(role: AgentKey) {
+  return `GPT-6.2 Sol · ${reasoningEffort[role] === "low" ? "Light" : "Medium"}`;
+}
 
 const roleKeys: Record<string, AgentKey> = {
   BA: "ba",
@@ -29,12 +46,8 @@ export function modelForRole(role: string): AgentModel | undefined {
   return key ? agents[key] : undefined;
 }
 
-export const SOL_MODEL = "gpt-6.2-sol";
-export const CHATGPT_SOL = "chatgpt:gpt-6.2-sol";
-
 export const BA_MODELS = {
-  [agents.ba]: "Claude Haiku",
-  [CHATGPT_SOL]: "GPT-6.2 Sol (ChatGPT)",
+  [CHATGPT_SOL]: modelLabel("ba"),
   [SOL_MODEL]: "GPT-6.2 Sol (API)",
   "gpt-6.2-astra": "GPT-6.2 Astra (API)",
 } as const;

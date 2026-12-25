@@ -1,0 +1,181 @@
+.wf-tabs, .wf-toolbar, .wf-agents, .wf-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.wf-tabs button {
+  color: var(--muted);
+  border: none;
+  background: none;
+  padding: 5px 8px;
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.wf-tabs button[aria-selected="true"] {
+  color: var(--text);
+  box-shadow: inset 0 -2px var(--cyan);
+}
+
+.workflow-canvas {
+  background: #141b24;
+  font-size: 12px;
+}
+
+.wf-settings {
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.wf-settings summary { cursor: pointer; color: var(--muted); }
+.wf-settings > div {
+  margin-top: 10px;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+}
+.wf-settings label { display: grid; gap: 5px; }
+.wf-settings :is(input, select, textarea) {
+  width: 100%;
+  padding: 6px;
+  color: var(--text);
+  background: #111821;
+  border: 1px solid #354657;
+  border-radius: 5px;
+}
+.wf-settings :is(.wf-approved, small) { grid-column: 1 / -1; overflow-wrap: anywhere; }
+
+.wf-toolbar, .wf-agents, .wf-footer {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.wf-toolbar strong {
+  color: var(--green);
+  margin-right: auto;
+}
+
+.wf-toolbar button, .wf-footer button {
+  background: #222e3e;
+  border: 1px solid #39485b;
+  color: var(--text);
+  border-radius: 5px;
+  padding: 5px 9px;
+}
+
+.wf-toolbar .wf-save {
+  color: #241b16;
+  background: var(--cyan);
+}
+
+.wf-toolbar button:disabled, .wf-footer button:disabled {
+  opacity: .5;
+}
+
+.wf-agents span {
+  padding: 4px 8px;
+  background: #222c38;
+  border-radius: 4px;
+}
+
+.wf-agents i {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 5px;
+  border-radius: 50%;
+}
+
+.wf-viewport {
+  height: clamp(380px, 58vh, 720px);
+  position: relative;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+  background: radial-gradient(#293a4a 1px, transparent 1px) 0 0 / 18px 18px, #0e1721;
+}
+
+.wf-world {
+  position: absolute;
+  transform-origin: top left;
+}
+
+.wf-world svg {
+  position: absolute;
+  pointer-events: none;
+  fill: none;
+  stroke: #6ea9cb;
+  stroke-width: 2.4px;
+}
+
+.wf-world path.locked, .wf-world path.off {
+  stroke: #586879;
+  stroke-dasharray: 6 6;
+}
+
+.wf-world path.done { stroke: var(--green); }
+.wf-world path.blocked { stroke: var(--yellow); }
+.wf-world path.failed { stroke: var(--red); }
+.wf-world path.running {
+  stroke: #72c9ff;
+  stroke-dasharray: 10 6;
+  animation: wf-flow 1s linear infinite;
+}
+
+@keyframes wf-flow { to { stroke-dashoffset: -32; } }
+
+.wf-node {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 4px;
+  position: absolute;
+  border: 1.5px solid currentColor;
+  border-radius: 10px;
+  background: #1e2a3a;
+  cursor: grab;
+  padding: 6px;
+}
+
+.wf-node b { font-size: 21px; line-height: 1; }
+.wf-node strong { color: var(--text); font-size: 14px; }
+.wf-node small { font-size: 12px; }
+.wf-node[aria-pressed="true"] { outline: 3px solid #fff; outline-offset: 4px; }
+.wf-node.off, .wf-node.locked { color: #8293a4 !important; background: #19212b; }
+.wf-node.off { border-style: dashed; }
+.wf-node.locked { opacity: .55; cursor: default; }
+.wf-node.running { animation: wf-pulse 1s alternate infinite; }
+@keyframes wf-pulse { to { box-shadow: 0 0 18px currentColor; } }
+.wf-status { position: absolute; right: 8px; top: 5px; font-size: 15px; color: var(--green); }
+.wf-node.blocked .wf-status, .wf-warning { color: var(--yellow); }
+.wf-node.failed .wf-status { color: var(--red); }
+.wf-node.off .wf-status, .wf-node.locked .wf-status { color: var(--muted); }
+
+.wf-map {
+  position: absolute;
+  bottom: 10px;
+  right: 10px;
+  width: 160px;
+  max-width: 36%;
+  border: 1px solid #415569;
+  border-radius: 5px;
+  background: #17212c;
+  cursor: crosshair;
+}
+
+.wf-footer {
+  color: var(--muted);
+  line-height: 1.6;
+  align-items: start;
+  flex-direction: column;
+}
+
+.wf-footer strong, .wf-footer [role="status"] { color: var(--text); }
+.wf-footer button { margin-left: 10px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .wf-node.running, .wf-world path.running { animation: none; }
+}

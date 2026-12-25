@@ -42,7 +42,8 @@ const ADDED_COLUMNS: Array<[string, string]> = [
   ["branch", "TEXT"],
   ["requirement_file", "TEXT"],
   ["team", "TEXT NOT NULL DEFAULT '{}'"],
-  ["ba_model", "TEXT NOT NULL DEFAULT 'haiku'"],
+  ["workflow", "TEXT"],
+  ["ba_model", "TEXT NOT NULL DEFAULT 'chatgpt:gpt-6.2-sol'"],
 ];
 
 function migrate(db: DatabaseSync) {

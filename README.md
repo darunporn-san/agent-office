@@ -1,6 +1,6 @@
 # My Agent Office Dashboard
 
-หน้า Dashboard เริ่มและติดตามรอบงานของทีม Agent ผ่าน Claude Code และรองรับโมเดล GPT สำหรับขั้น BA ผ่านบัญชี ChatGPT หรือ OpenAI API
+หน้า Dashboard เริ่มและติดตามรอบงานของทีม Agent ผ่าน Codex CLI โดยใช้ GPT-6.2 Sol กับบัญชี ChatGPT
 เมื่อเปิดหน้า Project ระบบจะแสดงไฟล์ requirement และการตั้งค่าทีมที่บันทึกไว้
 กด **Follow Run** เพื่อเริ่มรอบจาก `requirement.md` ตามทีมที่ตั้งไว้ หรือติดตามรอบที่กำลังทำงานอยู่
 **Stop Following** หยุดแสดงความคืบหน้า และรอบงานยังทำต่อในพื้นหลัง
@@ -8,12 +8,12 @@
 
 ระบบ Agent ใช้ **TypeScript Orchestrator** ควบคุม workflow และเรียกโมเดลตามการตั้งค่าของ Agent
 
-### ใช้โมเดล GPT กับ BA
+### โมเดลของทีม
 
-ในหน้าโปรเจกต์ เปิด **Configure Team → BA model** เลือกโมเดล แล้วกด **Save team** ก่อนกด **Follow Run** เพื่อเริ่มรอบใหม่ การตั้งค่านี้บันทึกแยกตามโปรเจกต์
+เปิด **Configure Team** เพื่อดูโมเดลและระดับการคิดของแต่ละบทบาท แล้วเลือก Agent สำหรับรอบถัดไป
 
 - **GPT-6.2 Sol (ChatGPT)** ใช้โควตาของบัญชี ChatGPT ผ่าน `codex exec` ให้ติดตั้ง Codex CLI และลงชื่อเข้าใช้ด้วย ChatGPT ผ่าน `codex login` ในเครื่องที่รัน Dashboard ถ้า CLI อยู่นอก `PATH` ให้ตั้ง `AGENT_CODEX_PATH` ใน `.env.local` เป็นพาธของตัวรัน
-- **GPT-6.2 Sol (API)** และ **GPT-6.2 Astra (API)** ใช้โควตาของโปรเจกต์ OpenAI API ตั้ง `OPENAI_API_KEY` ใน `.env.local` หรือ environment ของโปรเซสที่รัน Orchestrator
+- คำสั่ง CLI รองรับการเลือกโมเดล API สำหรับ BA ด้วย `--ba-model` และ `OPENAI_API_KEY`
 
 รอบที่สำเร็จจาก Dashboard จะอัปเดตเอกสารใน `docs/<agent>/` ของโฟลเดอร์ที่แสดงใน **Project Overview → Location** เช่น `docs/ba/requirements.md` และ `docs/sa/architecture.json` ไฟล์โค้ดใช้พาธของไฟล์ในโปรเจกต์ ดูผลย้อนหลังผ่าน **Artifacts** และ **Run History** หากเริ่มรอบด้วย CLI ให้ใช้ `--project-dir` ร่วมกับ `--requirement` ที่อยู่ในโฟลเดอร์นั้นเพื่อบันทึกผลส่งมอบ
 
@@ -42,7 +42,7 @@ npm run orchestrator:build
 # รัน BA -> SA จริง (ใช้ token จริง)
 npm run agent:run -- --run demo-ba-sa --requirement ../shopping-cart-requirement.md --agents ba,sa --stop-after sa
 
-# หยุดรออนุมัติ architecture จาก Dashboard หลัง SA (default)
+# รออนุมัติ Requirement จาก Dashboard หลัง BA ก่อนเริ่ม SA
 npm run agent:run -- --run demo-ba-sa --requirement ../shopping-cart-requirement.md --agents ba,sa
 
 # รันซ้ำ input เดิม: reuse artifact ไม่เรียก LLM ซ้ำ
@@ -65,8 +65,7 @@ npm run agent:run -- --run demo-ba-sa-v2 --requirement ../requirement-v2.md --pr
 
 ### ขอบเขต Phase 1–2
 
-Execute จริงเฉพาะ **BA/SA** โดยค่าเริ่มต้น (เปลี่ยนได้ด้วย `AGENT_EXECUTABLE_ROLES=ba,sa,backend` เมื่อได้รับอนุมัติ)
-role อื่นมี definitions, permissions และ context contracts พร้อม แต่ยังไม่ execute
+ค่าเริ่มต้นรองรับ BA, SA และ Tester เฉพาะขั้นเขียน Test Case จาก AC โดยไม่มีเครื่องมือรันการทดสอบ หากกำหนด `AGENT_EXECUTABLE_ROLES` ระบบจะใช้เฉพาะบทบาทที่ระบุ
 
 ### Agent Configuration
 
@@ -80,12 +79,12 @@ schemas/agent-handoff.schema.json  common handoff schema
 orchestrator/                workflow engine, context builder, runner, validator, token monitor
 ```
 
-ค่าเริ่มต้น BA=haiku และ SA/UX-UI/Backend/Frontend/Reviewer/Tester/DevOps=sonnet
+GPT-6.2 Sol ใช้ Light (`low`) สำหรับ BA, UX/UI, Tester และ DevOps และ Medium สำหรับ SA, Backend, Frontend และ Reviewer
 ไม่มี auto model escalation และไม่มี `--fallback-model`
 
 ### Execution Safety
 
-- `cwd` ของ Claude Code CLI = `../agent-runs/<runId>`
+- `cwd` ของ Codex CLI = `../agent-runs/<runId>`
 - ไม่ใช้ `--dangerously-skip-permissions` และไม่ตั้งเป็น default
 - BA/SA ไม่ได้รับ file tools เพื่อไม่ให้ scan repository
 - ปิด nested agent ผ่าน `--disallowedTools Agent,Task,WebFetch,WebSearch`
@@ -93,7 +92,7 @@ orchestrator/                workflow engine, context builder, runner, validator
 - timeout, retry limit และ cancellation ทำงานใน runner
 - ทุก handoff ผ่าน JSON schema + business validation ก่อนส่งต่อ
 
-## วิธีที่ Claude Code ใช้ร่วมกับหน้านี้
+## วิธีที่ Orchestrator ใช้ร่วมกับหน้านี้
 
 แต่ละรอบเก็บไว้ที่ `../agent-runs/<runId>/` (เปลี่ยนด้วยตัวแปร `AGENT_RUNS_DIR`)
 Dashboard ตามรอบที่ state.json อัปเดตล่าสุดให้อัตโนมัติ
@@ -110,11 +109,11 @@ agent-runs/<runId>/
     artifacts/              requirements/architecture/implementation-plan/openapi
     workflow-result.json    สรุปผล workflow
   docs/
-    architecture.md         Dashboard แสดงให้ตรวจก่อนอนุมัติ
+    architecture.md         เอกสารการออกแบบเมื่อมี
     openapi.yaml
 ```
 
-Claude Code อัปเดตสถานะด้วย `scripts/agent-state.mjs` เดิม:
+Orchestrator อัปเดตสถานะด้วย `scripts/agent-state.mjs`
 
 ```powershell
 node scripts/agent-state.mjs init <runDir> [requirementPath]
@@ -124,21 +123,27 @@ node scripts/agent-state.mjs wait-approval <runDir> [timeoutMinutes]   # หย�
 node scripts/agent-state.mjs finish <runDir> <pass|fail> <summary>
 ```
 
-ชื่อ stage ใช้ขึ้นต้นด้วยเลข: 01-ba, 02-sa, 02-approval, 03-backend, 04-frontend, 05-review, 06-test, 07-fix-N, 08-retest-N
-`begin` ซ้อนกันได้ (Backend + Frontend ทำพร้อมกัน)
+เมื่อเปิดบทบาทที่เกี่ยวข้องครบ Flow จะทำงานตามลำดับนี้
+
+1. BA ส่ง Requirement และ Acceptance Criteria ให้ผู้ใช้ตรวจใน Dashboard
+2. หลังอนุมัติ SA, UX/UI และ QA เตรียม Test Scenario พร้อมกัน
+3. เมื่อ API Contract และ UI Spec ที่เกี่ยวข้องพร้อม Backend, Frontend และ QA เตรียม Test Cases พร้อมกัน
+4. Integration / Review ยืนยันว่า Build พร้อมก่อน QA Execution
+5. ถ้าพบบั๊ก ส่งกลับ Developer ที่ระบุใน `nextActions` แล้วตรวจ Integration และทดสอบซ้ำ จำกัดสองรอบแก้ไข
+6. เมื่อ QA Execution และ Regression ผ่าน จึงบันทึก QA Sign-off
 
 ### Human approval
 
-- หลัง SA ให้รัน `wait-approval` ซึ่งหยุดจน Dashboard ส่ง approve/reject (พิมพ์ `DECISION=approve|reject|timeout`)
-- Reject หรือหมดเวลา: รอบถูกปิดเป็น finished (ไม่ผ่าน) ให้หยุดก่อนเขียนโค้ด
+- หลัง BA หากมีงานต่อ Orchestrator จะรัน `wait-approval` จน Dashboard ส่ง approve/reject (พิมพ์ `DECISION=approve|reject|timeout`)
+- Reject หรือหมดเวลา จะปิดรอบก่อนเริ่มออกแบบ
 - ถ้า heartbeat เงียบเกิน 20 วินาที Dashboard ขึ้น Stopped และปิดปุ่ม
 - API ที่เปลี่ยนสถานะรับเฉพาะ `Content-Type: application/json`
 
 ## ข้อจำกัด
 
-- สถานะระดับขั้นตอน ไม่ใช่การแก้ไฟล์สดของ agent และจริงเฉพาะตอนที่เซสชัน Claude Code เปิดอยู่
+- สถานะระดับขั้นตอนแสดงความคืบหน้าของรอบงาน
 - Token แสดงจาก CLI เมื่อมีข้อมูลจริง; ไม่มีข้อมูลแสดง `—`
-- UX/UI และ DevOps ยังไม่มีใน workflow ที่ execute จริง จึงเป็น Idle
+- การรันทดสอบจริงต้องเปิด Tester, Developer และ Reviewer ใน `AGENT_EXECUTABLE_ROLES` และ Configure Team
 - ยังไม่มี Git ใน workspace จึงใช้ changed-files manifest แทน Git diff
 - Requirement version control เต็มรูปแบบยังเป็นงาน phase ถัดไป (ตอนนี้รองรับ delta input + reuse)
 - อย่ารัน `npm run build` ขณะที่ `npm run dev` เปิดอยู่ (โฟลเดอร์ `.next` จะชนกัน)

@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { Handoff, RoleKey } from "./types.ts";
+import { qaById } from "../src/data/qa.ts";
 
 export type Schema = {
   type?: string | string[];
@@ -103,6 +104,14 @@ export function validateHandoff(
   };
 
   for (const [index, artifact] of typed.artifacts.entries()) {
+    const qa = typed.agent === "tester" && qaById.get(typed.taskId);
+    if (qa && artifact.path.startsWith(".agent-office/artifacts/qa/")) {
+      const prefix = `.agent-office/artifacts/qa/${typed.runId}/${typed.taskId}/`;
+      const suffix = artifact.path.slice(prefix.length).split("/");
+      if (!artifact.path.startsWith(prefix) || suffix.length !== 2 || !/^\d+$/.test(suffix[0]) || suffix[1] !== qa.outputArtifacts[0]) {
+        errors.push("Invalid QA artifact location");
+      }
+    }
     checkPath(`$.artifacts[${index}].path`, artifact.path);
     if (!ARTIFACT_PATH_PREFIXES.some((prefix) => artifact.path.startsWith(prefix))) {
       errors.push(

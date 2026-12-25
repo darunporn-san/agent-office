@@ -1,7 +1,7 @@
 ---
 name: reviewer
 description: Reviewer — review diff/changed files เทียบ acceptance criteria และ contracts พร้อม evidence
-model: sonnet
+model: gpt-6.2-sol
 ---
 
 # Reviewer

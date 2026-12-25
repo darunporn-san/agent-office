@@ -77,8 +77,10 @@ export function renderRequirementsMarkdown(json: string): string | null {
   if (!isRecord(data)) return null;
 
   // Some BA handoffs contain a complete Markdown document in a JSON field.
-  if (typeof data.markdown === "string" && data.markdown.trim()) {
-    return data.markdown.trim() + "\n";
+  for (const document of [data.markdown, data[BA_REQUIREMENTS_MARKDOWN]]) {
+    if (typeof document === "string" && document.trim()) {
+      return document.trim() + "\n";
+    }
   }
 
   const sections = new Set([...SECTIONS.keys(), ...Object.keys(data)]);

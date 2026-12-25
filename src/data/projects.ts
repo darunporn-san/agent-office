@@ -37,6 +37,8 @@ export interface TeamRole {
   model: string;
   color: string;
   enabled: boolean;
+  available?: boolean;
+  canExecuteTests?: boolean;
 }
 
 export interface RequirementInfo {
@@ -51,9 +53,11 @@ export interface RequirementInfo {
 }
 
 export interface RequirementRunSnapshot {
+  projectId?: string;
+  workflow?: import("./workflow").WorkflowConfig;
   version: number;
   content: string;
-  before?: { version: number; content: string; report: string };
+  before?: { version: number; content: string; report: string; artifacts?: Record<string, string> };
 }
 
 export const REQUIREMENT_RUN_SNAPSHOT = "requirement-input.json";

@@ -117,3 +117,31 @@ test("requirement delta passes previous requirements to BA", async () => {
   assert.equal(packet.inputs.previousRequirements, "{\"old\":true}");
   assert.ok(String(packet.inputs.requirementDelta).includes("previousRequirements"));
 });
+
+test("UX, QA and developers receive only their assigned slices", async () => {
+  const requirements = JSON.stringify({
+    "requirements.md": "## Functional Requirements\n### FR-01 Screen\nButton\n### FR-02 Database\nStorage\n## Acceptance Criteria\n### AC-01\nTap button\n### AC-02\nSave database",
+    scope: { "FR-01": ["ux-ui", "frontend"], "AC-01": ["ux-ui"], "FR-02": ["backend"] },
+  });
+  const handoffs = {
+    ba: handoff({ artifacts: [{ ...handoff().artifacts[0], content: requirements }] }),
+    sa: handoff({ agent: "sa", artifacts: [
+      { name: "architecture.json", path: "docs/architecture.json", mediaType: "application/json",
+        content: JSON.stringify({ modules: [{ id: "screen" }, { id: "database" }] }) },
+      { name: "implementation-plan.json", path: "docs/implementation-plan.json", mediaType: "application/json",
+        content: JSON.stringify({ tasks: [
+          { owner: "frontend", moduleIds: ["screen"], ids: ["FR-01", "AC-01"] },
+          { owner: "backend", moduleIds: ["database"], ids: ["FR-02", "AC-02"] },
+        ] }) },
+    ] }),
+  };
+  const ux = await buildContext({ ...baseInput, role: "ux-ui", taskId: "ux-ui-uxui", handoffs });
+  assert.match(String(ux.inputs.requirements), /Button/);
+  assert.doesNotMatch(JSON.stringify(ux.inputs), /Database|Storage/);
+  const qa = await buildContext({ ...baseInput, role: "tester", taskId: "test-plan-tester", handoffs });
+  assert.match(String(qa.inputs.requirements), /AC-01/);
+  assert.doesNotMatch(JSON.stringify(qa.inputs), /FR-02|architecture|implementationPlan/);
+  const frontend = await buildContext({ ...baseInput, role: "frontend", taskId: "frontend-frontend", handoffs });
+  assert.match(JSON.stringify(frontend.inputs), /screen/);
+  assert.doesNotMatch(JSON.stringify(frontend.inputs), /database|FR-02|AC-02|backend/i);
+});

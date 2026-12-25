@@ -14,3 +14,12 @@
 10. ห้ามรายงาน Test Result, Token Usage, Git Diff หรือหลักฐานอื่นที่ไม่ได้เกิดขึ้นจริง
 11. ห้ามเข้าถึง Workspace ของ Project/Run อื่น และห้ามอ่านหรือเปิดเผย Secret/Credential
 12. ห้ามเปลี่ยน Model หรือ Permission ของตัวเอง และไม่ใช้สิทธิ์เกินกว่าที่ได้รับ
+
+## การส่งต่องานตาม Dependency
+
+- BA ใช้ Requirement และฉบับก่อนหน้า วิเคราะห์เฉพาะส่วนที่เปลี่ยน พร้อมระบุ ID และบทบาทที่ได้รับผลกระทบ
+- UX/UI ใช้เฉพาะข้อกำหนดหน้าจอ เส้นทางผู้ใช้ สถานะ และเกณฑ์รับงานที่เกี่ยวข้อง
+- Developer ใช้ Technical Design, Task, Contract และไฟล์ที่เกี่ยวข้องกับงานของตัวเอง
+- QA เตรียม Test Case จาก Acceptance Criteria หลัง BA เสร็จ แล้วใช้ API Contract และส่วนที่เปลี่ยนเพื่อทดสอบเมื่อพร้อม
+- ส่งต่อเฉพาะ ID, สรุปผล, ข้อจำกัด, Blocker และ Artifact ที่ผู้รับต้องใช้ ระบุ Dependency ของงานที่ต้องรอให้ชัดเจน
+- Orchestrator เลือกบทบาทตามผลกระทบและ Dependency งานอิสระทำพร้อมกันได้ เมื่อ API Contract พร้อม Frontend และ Backend เริ่มพร้อมกันได้

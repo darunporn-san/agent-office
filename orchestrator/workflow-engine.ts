@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { CHATGPT_SOL, SOL_MODEL } from "../src/config/agents.ts";
+import { CHATGPT_SOL, SOL_MODEL, reasoningEffort } from "../src/config/agents.ts";
 import type { RequirementRunSnapshot } from "../src/data/projects.ts";
 import { BA_REQUIREMENTS_JSON, BA_REQUIREMENTS_MARKDOWN, renderRequirementsMarkdown } from "../src/lib/requirements-markdown.ts";
 import {
@@ -15,8 +15,7 @@ import {
 } from "./agent-state-client.ts";
 import { isExecutableInPhase, isRoleEnabled, loadRoles } from "./config.ts";
 import { buildContext, composePrompt } from "./context-builder.ts";
-import { runClaudeCli } from "./claude-cli-runner.ts";
-import { runChatGptBa } from "./chatgpt-ba-runner.ts";
+import { runChatGptAgent } from "./chatgpt-ba-runner.ts";
 import { runOpenAiBa } from "./openai-ba-runner.ts";
 import {
   artifactsDir,
@@ -30,6 +29,10 @@ import { publishProjectOutputs } from "./project-output.ts";
 import { budgetWarnings, readExecutions, recordExecution, summarizeUsage } from "./token-monitor.ts";
 import type { Handoff, RoleKey, StageRecord, WorkflowOptions } from "./types.ts";
 import { ROLE_LABELS } from "./types.ts";
+import { affectedRoles, parseObject } from "./role-context.ts";
+import { QA_TASKS, qaById, qaInScope } from "../src/data/qa.ts";
+import { aggregateQa, qaInputs, qaPath, storeQaArtifact, type Inputs, type QaTask } from "./qa-tasks.ts";
+import { TASKS, taskWarnings, validWorkflow } from "../src/data/workflow.ts";
 
 export interface Logger {
   info: (message: string) => void;
@@ -64,7 +67,10 @@ interface StageDefinition {
 
 const STAGES: StageDefinition[] = [
   { id: "ba", stateStage: "01-ba", role: "ba", dependsOn: [] },
-  { id: "sa", stateStage: "02-sa", role: "sa", dependsOn: ["ba"] },
+  { id: "test-plan", stateStage: "01-test-plan", role: "tester", dependsOn: ["ba"], parallelGroup: "planning", optional: true },
+  { id: "ux-ui", stateStage: "01-ux-ui", role: "ux-ui", dependsOn: ["ba"], parallelGroup: "planning", optional: true },
+  { id: "sa", stateStage: "02-sa", role: "sa", dependsOn: ["ba"], parallelGroup: "planning" },
+  { id: "devops", stateStage: "03-devops", role: "devops", dependsOn: ["sa"], optional: true },
   {
     id: "backend",
     stateStage: "03-backend",
@@ -76,8 +82,16 @@ const STAGES: StageDefinition[] = [
     id: "frontend",
     stateStage: "04-frontend",
     role: "frontend",
-    dependsOn: ["sa"],
+    dependsOn: ["sa", "ux-ui"],
     parallelGroup: "development",
+  },
+  {
+    id: "test-cases",
+    stateStage: "04-test-cases",
+    role: "tester",
+    dependsOn: ["test-plan", "sa", "ux-ui"],
+    parallelGroup: "development",
+    optional: true,
   },
   {
     id: "review",
@@ -90,13 +104,17 @@ const STAGES: StageDefinition[] = [
     id: "test",
     stateStage: "06-test",
     role: "tester",
-    dependsOn: ["review"],
+    dependsOn: ["test-cases", "backend", "frontend", "review"],
     optional: true,
   },
+  { id: "regression", stateStage: "07-regression", role: "tester", dependsOn: ["test"], optional: true },
+  { id: "report", stateStage: "08-report", role: "tester", dependsOn: ["test"], optional: true },
 ];
 
 export function workflowStagesFor(roles: readonly RoleKey[]) {
-  return STAGES.filter((stage) => roles.includes(stage.role));
+  const available = STAGES.filter((stage) => roles.includes(stage.role) && isExecutableInPhase(stage.role, stage.id));
+  if (available.some((stage) => stage.parallelGroup === "development" && stage.role !== "tester")) return available;
+  return available.filter((stage) => stage.id === "ba" || stage.parallelGroup === "planning" || stage.id === "devops");
 }
 
 function requirementIdFromPath(filePath: string): string {
@@ -192,9 +210,9 @@ async function loadReusableHandoff(
 }
 
 export type RunnerFn = (
-  request: Parameters<typeof runClaudeCli>[0],
-  options?: Parameters<typeof runClaudeCli>[1],
-) => ReturnType<typeof runClaudeCli>;
+  request: Parameters<typeof runChatGptAgent>[0],
+  options?: Parameters<typeof runChatGptAgent>[1],
+) => ReturnType<typeof runChatGptAgent>;
 
 export async function runWorkflow(
   options: WorkflowOptions,
@@ -218,6 +236,26 @@ export async function runWorkflow(
   const stages: Record<string, StageRecord> = {};
   const handoffs: Record<string, Handoff> = {};
   const requestedRoles = new Set(options.roles);
+  let impact: Set<RoleKey> | undefined;
+  const previousArtifacts = snapshot?.before?.artifacts;
+  const selected = workflowStagesFor(options.roles.filter((role) => isRoleEnabled(team, role)));
+  const workflow = snapshot?.workflow;
+  if (workflow && !validWorkflow(workflow)) throw new Error("Invalid workflow configuration");
+  const disabled = new Set(workflow?.disabled);
+  const qaEnabled = workflow && requestedRoles.has("tester") && isRoleEnabled(team, "tester") &&
+    isExecutableInPhase("tester", "test-plan");
+  const hasDev = selected.some(stage => stage.role === "backend" || stage.role === "frontend");
+  const qaTasks = qaEnabled ? QA_TASKS.filter(task => !disabled.has(task.id) &&
+    qaInScope(task.id, isExecutableInPhase("tester"), hasDev, workflow.qa)) : [];
+  if (workflow?.qa?.approved && workflow.qa.requirementVersion !== snapshot?.version) throw Error("Invalid approved artifact version");
+  const stageTasks = (stage: StageDefinition) => TASKS.filter((task) => task.stage === stage.id);
+  const isRequested = (stage: StageDefinition) => (workflow || !["report", "devops"].includes(stage.id)) &&
+    selected.some((item) => item.id === stage.id) &&
+    (!workflow || stageTasks(stage).some((task) => !disabled.has(task.id)));
+  const reusable = snapshot?.before?.content === requirement && snapshot?.version === snapshot?.before?.version
+    ? previousArtifacts : undefined;
+  const warnings = workflow && taskWarnings(workflow, new Set(selected.map((stage) => stage.role)),
+    Object.keys(reusable ?? {}), new Set(selected.map((stage) => stage.id)));
 
   await mkdir(officeDir(runDir), { recursive: true });
   if (!existsSync(path.join(officeDir(runDir), "state.json"))) {
@@ -235,10 +273,19 @@ export async function runWorkflow(
   const stageById = new Map(STAGES.map((stage) => [stage.id, stage]));
   const dependenciesMet = (stage: StageDefinition): { ok: boolean; reason?: string } => {
     for (const dependency of stage.dependsOn) {
+      const upstream = stageById.get(dependency)!;
+      if (workflow && !isRequested(upstream) && stageTasks(stage).every((task) => !warnings?.has(task.id))) continue;
+      if (!isRequested(upstream) && (dependency === "ux-ui" || dependency === "frontend" || dependency === "backend")) continue;
       const record = stages[dependency];
       if (!record) return { ok: false, reason: `dependency ${dependency} ยังไม่ทำงาน` };
       if (record.status === "skipped") {
-        const external = team.externalArtifacts[stageById.get(dependency)!.role];
+        if (impact && !impact.has(upstream.role)) {
+          if (dependency === "sa" && (!previousArtifacts?.["architecture.json"] || !previousArtifacts["implementation-plan.json"])) {
+            return { ok: false, reason: "ไม่พบ Technical Design และแผนงานจากรอบก่อนสำหรับงานที่ได้รับผลกระทบ" };
+          }
+          continue;
+        }
+        const external = team.externalArtifacts[upstream.role];
         if (!external || external.length === 0) {
           return {
             ok: false,
@@ -254,13 +301,24 @@ export async function runWorkflow(
     return { ok: true };
   };
 
-  const executeStage = async (stage: StageDefinition, recordKey = stage.id): Promise<void> => {
+  const executeStage = async (stage: StageDefinition, recordKey = stage.id, findings?: Handoff, qaData?: Inputs): Promise<void> => {
     const role = stage.role;
     const profile = profiles[role];
     const label = ROLE_LABELS[role];
-    const taskId = `${stage.id}-${label.toLowerCase().replace(/[^a-z0-9]/g, "")}`;
+    const qaTask = qaData && qaById.get(stage.id);
+    const taskId = qaTask ? qaTask.id : `${recordKey}-${label.toLowerCase().replace(/[^a-z0-9]/g, "")}`;
     const requested = requestedRoles.has(role);
-    const phaseBlocked = !isExecutableInPhase(role);
+    const phaseBlocked = !isExecutableInPhase(role, qaTask?.taskCategory === "planning" ? "test-plan" : stage.id);
+
+    if (role !== "ba" && impact && !impact.has(role)) {
+      stages[recordKey] = { taskId, status: "skipped", summary: "Impact Analysis ไม่พบผลกระทบต่อบทบาทนี้" };
+      return;
+    }
+    if (!qaTask && stage.optional && !isRequested(stage)) return;
+    if (workflow && !isRequested(stage) && selected.some((item) => item.id === stage.id)) {
+      stages[recordKey] = { taskId, status: "skipped", summary: "Task off" };
+      return;
+    }
 
     if (phaseBlocked || !requested || !isRoleEnabled(team, role)) {
       const reason = phaseBlocked
@@ -273,6 +331,11 @@ export async function runWorkflow(
       return;
     }
 
+    const blockedTask = stageTasks(stage).find((task) => warnings?.has(task.id));
+    if (blockedTask) {
+      stages[recordKey] = { taskId, status: "blocked", summary: blockedTask.taskName + " · " + warnings?.get(blockedTask.id) };
+      return;
+    }
     const dep = dependenciesMet(stage);
     if (!dep.ok) {
       stages[recordKey] = { taskId, status: "blocked", summary: dep.reason ?? "dependency ไม่ครบ" };
@@ -283,7 +346,7 @@ export async function runWorkflow(
     const modelChoice = role === "ba" ? options.baModel ?? profile.model : profile.model;
     const usesChatGpt = modelChoice === CHATGPT_SOL;
     const model = usesChatGpt ? SOL_MODEL : modelChoice;
-    const runAgent = runner ?? (usesChatGpt ? runChatGptBa : model === profile.model ? runClaudeCli : runOpenAiBa);
+    const runAgent = runner ?? (usesChatGpt ? runChatGptAgent : runOpenAiBa);
     const context = await buildContext({
       role,
       runId: options.runId,
@@ -296,16 +359,60 @@ export async function runWorkflow(
       previousRequirements,
       previousRequirementInput: snapshot?.before?.content,
       previousRequirementVersion: snapshot?.before ? `${snapshot.before.version}.0.0` : undefined,
+      previousArtifacts: workflow ? reusable : impact ? {
+        ...(!impact.has("sa") && {
+          "architecture.json": previousArtifacts?.["architecture.json"],
+          "implementation-plan.json": previousArtifacts?.["implementation-plan.json"],
+          "openapi.yaml": previousArtifacts?.["openapi.yaml"],
+        }),
+        ...(!impact.has("ux-ui") && { "design-spec.json": previousArtifacts?.["design-spec.json"] }),
+      } : undefined,
       handoffs,
+      findings,
+      qaInputs: qaData,
+      taskScope: workflow ? {
+        enabled: stageTasks(stage).filter((task) => !disabled.has(task.id)).map((task) => task.taskName),
+        disabled: stageTasks(stage).filter((task) => disabled.has(task.id)).map((task) => task.taskName),
+      } : undefined,
     });
+    if (!qaTask && stage.id === "test-plan" && !context.inputs.requirements && !context.inputs.acceptanceCriteria) {
+      stages[recordKey] = { taskId, status: "blocked", summary: "ไม่พบ Acceptance Criteria สำหรับเตรียม Test Case" };
+      return;
+    }
+    if (stage.id === "test" && !["backend", "frontend"].some((id) => stages[id]?.status === "completed")) {
+      stages[recordKey] = { taskId, status: "blocked", summary: "ยังไม่มี Build จากทีมพัฒนาให้ทดสอบ" };
+      return;
+    }
+    if (stage.id === "test-cases" && !context.inputs.testPlan) {
+      stages[recordKey] = { taskId, status: "blocked", summary: "รอ Test Scenario จาก QA" };
+      return;
+    }
+    if (stage.id === "backend" || stage.id === "frontend") {
+      const plan = context.inputs.implementationPlan as { tasks: { api?: boolean }[] };
+      if (!plan.tasks.length || !context.inputs.architecture) {
+        stages[recordKey] = { taskId, status: "blocked", summary: "ไม่พบ Technical Design หรือ Task ที่มอบหมายให้บทบาทนี้" };
+        return;
+      }
+      if (plan.tasks.some((task) => task.api === true) && !context.inputs.openapi) {
+        stages[recordKey] = { taskId, status: "blocked", summary: "รอ API Contract จาก SA" };
+        return;
+      }
+    }
+    if (!context.inputs.designSpec && (stage.id === "frontend" ||
+        (stage.id === "test-cases" && requestedRoles.has("ux-ui") && isExecutableInPhase("ux-ui")))) {
+      stages[recordKey] = { taskId, status: "blocked", summary: "รอ UI Spec จาก UX/UI" };
+      return;
+    }
     const inputHash = hash({
       role,
       model: modelChoice,
+      effort: usesChatGpt ? reasoningEffort[role] : undefined,
+      tasks: workflow ? stageTasks(stage).filter((task) => !disabled.has(task.id)).map((task) => task.id) : undefined,
       requirementVersion,
       inputs: context.inputs,
     });
 
-    if (!options.force) {
+    if (!qaTask && !options.force && !findings && !["review", "test", "regression"].includes(stage.id)) {
       const reused = await loadReusableHandoff(runDir, taskId, inputHash);
       if (reused) {
         stages[recordKey] = {
@@ -333,35 +440,75 @@ export async function runWorkflow(
     const maxRetry = profile.budget.maxRetry;
     let lastError = "";
     let handoff: Handoff | null = null;
-    let result: Awaited<ReturnType<typeof runClaudeCli>> | null = null;
+    let result: Awaited<ReturnType<typeof runChatGptAgent>> | null = null;
 
     for (let attempt = 0; attempt <= maxRetry; attempt += 1) {
       if (signal?.aborted) {
         lastError = "workflow cancelled";
         break;
       }
+      const qaFile = qaTask && qaPath(options.runId, qaTask, attempt);
+      const workDir = qaFile ? path.join(runDir, path.dirname(qaFile), "workspace") : runDir;
+      if (qaFile) await mkdir(path.join(workDir, ".agent-office"), { recursive: true });
       const request = {
         role,
         stage: stage.stateStage,
         runId: options.runId,
-        runDir,
+        runDir: workDir,
         taskId,
-        prompt: composePrompt(context),
+        prompt: composePrompt(context, usesChatGpt) + (qaFile ? "\nArtifact path: " + qaFile : ""),
         systemPrompt: context.systemPrompt,
         model,
-        tools: profile.tools.join(","),
+        tools: qaTask ? (qaTask.taskCategory === "planning" || qaTask.id === "test-report" ? "" : "Read,Bash")
+          : ["test-plan", "test-cases", "report", "devops"].includes(stage.id) ? "" : profile.tools.join(","),
         sessionId: crypto.randomUUID(),
         timeoutMs: profile.budget.timeoutMs,
         attempt,
       };
 
-      result = await runAgent(request, {
-        signal,
-        onLog: (line) => logger.info(`  [${label}] ${line.slice(0, 160)}`),
-      });
+      result = await runAgent(request, { signal });
       await recordExecution(runDir, result);
 
       if (result.status === "completed" && result.handoff) {
+        if (qaTask) {
+          if (result.handoff.status === "completed" || result.handoff.status === "changes_required") {
+            try {
+              if (qaTask.taskCategory !== "planning" && qaTask.id !== "test-report") {
+                const output = parseObject(result.handoff.artifacts[0]?.content);
+                const commands = (result.cli?.raw as { commands?: { id: string; exitCode: number }[] } | null)?.commands;
+                if (output && ["PASS", "FAIL"].includes(String(output.verdict))) {
+                  if (!commands?.length || (output.verdict === "PASS" && commands.some(item => item.exitCode !== 0))) {
+                    throw Error("Missing or inconsistent command evidence");
+                  }
+                  output.evidenceReferences = commands.map(item => item.id);
+                  result.handoff.artifacts[0].content = JSON.stringify(output);
+                }
+              }
+              if (qaTask.id === "test-report" && result.handoff.artifacts[0]) {
+                result.handoff.artifacts[0].content = JSON.stringify(aggregateQa(qaData!, stages, qaTasks.map(t => t.id)));
+              }
+              await storeQaArtifact(runDir, result.handoff, attempt, qaData!, snapshot?.projectId ?? "agent-office", workflow?.qa);
+            } catch (error) {
+              lastError = error instanceof Error ? error.message : String(error);
+              continue;
+            }
+          } else result.handoff.artifacts = [];
+          handoff = result.handoff;
+          break;
+        }
+        if (stage.id === "report" && result.handoff.status === "completed" &&
+            !parseObject(result.handoff.artifacts.find((item) => item.name === "qa-summary.json")?.content)) {
+          lastError = "ไม่พบ qa-summary.json";
+          continue;
+        }
+        if ((stage.id === "test-plan" || stage.id === "test-cases") && result.handoff.status === "completed") {
+          const file = `${stage.id}.json`;
+          const plan = result.handoff.artifacts.find((item) => item.path === `.agent-office/artifacts/${file}`);
+          if (!parseObject(plan?.content) || result.handoff.artifacts.length !== 1 || result.handoff.changedFiles.length) {
+            lastError = `ขั้นเตรียมการทดสอบต้องส่ง ${file} เท่านั้น`;
+            continue;
+          }
+        }
         handoff = result.handoff;
         break;
       }
@@ -378,11 +525,25 @@ export async function runWorkflow(
       if (!(await stateHasStage(runDir, stage.stateStage))) {
         await doneStage(runDir, stage.stateStage, label, summary, true);
       }
-      await errorRun(runDir, `${stage.stateStage}: ${summary}`);
+      if (!qaTask) await errorRun(runDir, `${stage.stateStage}: ${summary}`);
       return;
     }
 
-    const written = await writeHandoffArtifacts(runDir, handoff);
+    const report = (name: string) => parseObject(handoff!.artifacts.find((item) => item.name === name)?.content);
+    if (stage.id === "review" && handoff.status === "completed" && report("review-report.json")?.testableBuild !== true) {
+      handoff = { ...handoff, status: "blocked", summary: "Integration / Review ยังไม่ยืนยันว่า Build พร้อมทดสอบ" };
+    }
+    if (!qaTask && (stage.id === "test" || stage.id === "regression") && ["completed", "changes_required"].includes(handoff.status)) {
+      const result = report(stage.id === "test" ? "test-report.json" : "regression-report.json");
+      const failed = result?.verdict === "FAIL" || handoff.acceptanceCriteria.some((item) => item.status.toUpperCase() === "FAIL");
+      if (failed) {
+        handoff = { ...handoff, status: "changes_required" };
+      } else if (handoff.status === "completed" && (result?.verdict !== "PASS" ||
+          handoff.acceptanceCriteria.some((item) => !["PASS", "PASSED"].includes(item.status.toUpperCase())))) {
+        handoff = { ...handoff, status: "blocked", summary: "QA ยังไม่มีผล PASS ครบตามเกณฑ์" };
+      }
+    }
+    const written = qaTask ? handoff.artifacts.map(artifact => artifact.path) : await writeHandoffArtifacts(runDir, handoff);
     const markdown = await writeBaMarkdown(runDir, handoff);
     const handoffFile = path.join(handoffsDir(runDir), `${taskId}.json`);
     await writeJson(handoffFile, handoff);
@@ -417,7 +578,7 @@ export async function runWorkflow(
       logger.info(`done ${stage.stateStage}: ${handoff.summary}`);
     } else if (handoff.status === "changes_required" && (role === "reviewer" || role === "tester")) {
       if (!(await stateHasStage(runDir, stage.stateStage))) {
-        await doneStage(runDir, stage.stateStage, label, handoff.summary);
+        await doneStage(runDir, stage.stateStage, label, handoff.summary, true);
       }
       logger.warn(`${stage.stateStage}: ${handoff.summary}`);
     } else {
@@ -433,115 +594,178 @@ export async function runWorkflow(
     ? STAGES.findIndex((stage) => stage.id === options.fromStage)
     : 0;
   if (options.fromStage && startIndex < 0) {
-    throw new Error(`ไม่รู้จัก stage "${options.fromStage}" (ba,sa,backend,frontend,review,test)`);
+    throw new Error(`ไม่รู้จัก stage "${options.fromStage}" (${STAGES.map((stage) => stage.id).join(",")})`);
   }
   const stopAfter = options.stopAfter;
   if (stopAfter && !STAGES.some((stage) => stage.id === stopAfter)) {
     throw new Error(`ไม่รู้จัก stage "${stopAfter}" สำหรับ --stop-after`);
   }
 
-  for (const stage of STAGES.slice(startIndex)) {
+  const endIndex = stopAfter ? STAGES.findIndex((stage) => stage.id === stopAfter) + 1 : STAGES.length;
+  const scheduled = STAGES.slice(startIndex, endIndex);
+  const running = new Map<string, Promise<void>>();
+  const qaRuns = new Map<string, Promise<void>>();
+  const queue: Promise<void>[] = [];
+  let executionLock = Promise.resolve();
+  const runQa = async (task: QaTask) => {
+    const id = task.id;
+    const stage = { id, stateStage: id, role: "tester" as const, dependsOn: [] };
+    const { inputs, missing } = qaInputs(task, workflow?.qa, handoffs, reusable ?? {},
+      stages.approval?.status === "completed" || !isRequested(STAGES[0]), stages);
+    if (missing.length) {
+      const summary = "Missing dependencies: " + missing.join(", ");
+      stages[id] = { taskId: id, status: "blocked", summary };
+      await doneStage(runDir, id, "Tester", summary, true);
+      return;
+    }
+    await executeStage(stage, id, undefined, inputs);
+  };
+  const dispatchQa = (task: QaTask) => {
+    const dependencies = task.dependencies.map(id => TASKS.find(node => node.id === id)?.stage ?? id);
+    const waits = dependencies.map(id => running.get(id) ?? qaRuns.get(id));
+    if (task.id === "automation-test-prep") waits.push(...qaRuns.values());
+    if (task.taskCategory === "completion") waits.push(...qaRuns.values());
+    const promise = Promise.all(waits).then(async () => {
+      if (task.taskCategory === "planning") {
+        while (queue.length >= 3) await Promise.race(queue);
+        const current = runQa(task);
+        queue.push(current);
+        try { await current; } finally { queue.splice(queue.indexOf(current), 1); }
+      } else {
+        const current = executionLock.then(() => runQa(task));
+        executionLock = current.catch(() => undefined);
+        await current;
+      }
+    });
+    qaRuns.set(task.id, promise);
+  };
+  const review = qaTasks.find(task => task.id === "requirement-review");
+  for (const stage of scheduled) {
+    if (workflow && stage.role === "tester") continue;
+    if (stage.id === "report") continue;
+    if (workflow && stage.id !== "ba") {
+      if (stages.approval?.status === "blocked") break;
+      const dependencies = stage.dependsOn.map(id => running.get(id));
+      running.set(stage.id, Promise.all(dependencies).then(() => executeStage(stage)));
+      continue;
+    }
     if (stage.parallelGroup) {
       if (executedGroups.has(stage.parallelGroup)) continue;
       executedGroups.add(stage.parallelGroup);
-      const group = STAGES.filter((item) => item.parallelGroup === stage.parallelGroup);
+      const group = scheduled.filter((item) => item.parallelGroup === stage.parallelGroup);
       await Promise.all(group.map((item) => executeStage(item)));
     } else {
       await executeStage(stage);
     }
 
-    if (stage.id === "sa" && stages.sa?.status === "completed" && !stopAfter) {
-      if (options.autoApprove) {
-        await beginStage(runDir, "02-approval", "Human");
-        await doneStage(runDir, "02-approval", "Human", "auto-approved (CI mode)");
-      } else if (options.fromStage !== "backend") {
-        logger.info("รอการอนุมัติ architecture จาก Dashboard (Approve/Reject)");
-        const decision = await waitForApproval(runDir, 30);
-        if (decision !== "approve") {
-          const reason = decision === "reject" ? "Human reject architecture" : "หมดเวลารออนุมัติ";
-          stages.approval = { taskId: "02-approval", status: "blocked", summary: reason };
-          await finishRun(runDir, "fail", reason);
-          const usage = summarizeUsage(await readExecutions(runDir));
-          return {
-            runId: options.runId,
-            runDir,
-            status: "blocked",
-            stages,
-            handoffs,
-            usage: {
-              totalInputTokens: usage.totalInputTokens,
-              totalOutputTokens: usage.totalOutputTokens,
-              totalCostUsd: usage.totalCostUsd,
-              executions: usage.executions,
-            },
-            message: reason,
-          };
-        }
-        stages.approval = {
-          taskId: "02-approval",
-          status: "completed",
-          summary: "Human approved architecture",
-        };
+    if (stage.id === "ba" && stages.ba?.status === "completed" && previousRequirements && !options.force) {
+      const report = handoffs["ba-ba"]?.artifacts.find((item) => item.name === BA_REQUIREMENTS_JSON);
+      impact = affectedRoles(report?.content ?? null);
+    }
+
+    if (stage.id !== "ba" || stages.ba?.status !== "completed") continue;
+    if (review) {
+      dispatchQa(review);
+      await qaRuns.get(review.id);
+    }
+    const hasNext = qaTasks.some(task => task !== review) ||
+      scheduled.some((next) => next.role !== "ba" && isRequested(next) && (!impact || impact.has(next.role)));
+    if (!hasNext) continue;
+
+    const taskId = "01-approval";
+    if (options.autoApprove) {
+      await beginStage(runDir, taskId, "Human");
+      await doneStage(runDir, taskId, "Human", "Requirement approved (CI mode)");
+    } else {
+      logger.info("Waiting for requirement approval");
+      const decision = await waitForApproval(runDir, 30);
+      if (decision !== "approve") {
+        stages.approval = { taskId, status: "blocked", summary: decision === "reject" ? "Requirement rejected" : "Approval timed out" };
+        break;
       }
     }
+    stages.approval = { taskId, status: "completed", summary: "Requirement approved" };
+  }
+  if (workflow && stages.approval?.status !== "blocked") {
+    for (const task of qaTasks) {
+      if (!qaRuns.has(task.id)) dispatchQa(task);
+    }
+  }
+  await Promise.all([...running.values(), ...qaRuns.values()]);
+  const qaResult = handoffs["test-report"]?.artifacts[0]?.content;
+  if (qaResult && (parseObject(qaResult)?.data as { verdict?: string })?.verdict === "PASS" &&
+      !qaTasks.some(task => stages[task.id]?.status !== "completed")) {
+    const summary = "QA Sign-off / Completed";
+    await doneStage(runDir, "qa-sign-off", "Tester", summary);
+    stages.signoff = { taskId: "qa-sign-off", status: "completed", summary };
+  }
 
-    if (stopAfter === stage.id) {
-      logger.info(`หยุดตาม --stop-after ${stage.id} (ไม่รัน stage ถัดไป)`);
+  const verification = scheduled.filter((stage) => ["review", "test", "regression"].includes(stage.id));
+  for (let round = 1; round <= 2; round++) {
+    const issue = verification.find((stage) => handoffs[stages[stage.id]?.taskId]?.status === "changes_required");
+    if (!issue) break;
+    const findings = handoffs[stages[issue.id].taskId];
+    const owners = new Set(findings.nextActions.map((action) => action.agent?.toLowerCase()));
+    const developers = scheduled.filter((stage) =>
+      (stage.id === "frontend" || stage.id === "backend") && stages[stage.id]?.status === "completed" && owners.has(stage.role),
+    );
+    if (!developers.length || developers.length !== owners.size) {
+      stages[issue.id].summary += " (Missing or unavailable bug owner)";
       break;
+    }
+    for (const developer of developers) {
+      const key = developer.id + "-fix-" + round;
+      await executeStage({ ...developer, stateStage: "bug-fix-" + developer.id + "-" + round }, key, findings);
+      if (stages[key]?.status !== "completed") {
+        stages[issue.id] = stages[key];
+        break;
+      }
+    }
+    if (developers.some((developer) => stages[developer.id + "-fix-" + round]?.status !== "completed")) break;
+
+    for (const stage of verification) {
+      if (!isRequested(stage)) continue;
+      const key = stage.id + "-retry-" + round;
+      await executeStage({ ...stage, stateStage: stage.stateStage + "-retry-" + round }, key);
+      stages[stage.id] = stages[key];
+      if (stages[key]?.status !== "completed") break;
     }
   }
 
-  let fixRound = 0;
-  const maxFixRounds = 2;
-  while (
-    !stopAfter &&
-    fixRound < maxFixRounds &&
-    (stages.review?.status === "blocked" || stages.test?.status === "blocked")
-  ) {
-    fixRound += 1;
-    const reviewKey = `review-fix-${fixRound}`;
-    const testKey = `test-fix-${fixRound}`;
-    logger.info(`เริ่ม fix round ${fixRound} (backend) จาก review/test ที่ไม่ผ่าน`);
-    const fixDefinition = STAGES.find((stage) => stage.id === "backend")!;
-    const fixerStage = `07-fix-${fixRound}`;
-    await beginStage(runDir, fixerStage, ROLE_LABELS.backend);
-    await executeStage(
-      { ...fixDefinition, id: `backend-fix-${fixRound}`, stateStage: fixerStage },
-      `backend-fix-${fixRound}`,
-    );
-    await executeStage(
-      { ...STAGES.find((stage) => stage.id === "review")!, stateStage: `05-review-${fixRound}` },
-      reviewKey,
-    );
-    if (stages[reviewKey]?.status === "completed") {
-      stages.review = stages[reviewKey];
-      await executeStage(
-        { ...STAGES.find((stage) => stage.id === "test")!, stateStage: `06-test-${fixRound}` },
-        testKey,
-      );
-    }
-    if (stages[testKey]?.status === "completed") {
-      stages.test = stages[testKey];
-      break;
-    }
+  const reportStage = scheduled.find((stage) => stage.id === "report");
+  if (!workflow && reportStage && isRequested(reportStage) && stages.test?.status === "completed" &&
+      (!stages.regression || stages.regression.status === "completed")) {
+    await executeStage(reportStage);
+  }
+  if (stages.regression?.status === "completed" && stages.test?.status === "completed" && stages.review?.status === "completed" &&
+      (!reportStage || !isRequested(reportStage) || stages.report?.status === "completed")) {
+    const taskId = "qa-sign-off";
+    const summary = "QA Sign-off / Completed";
+    await beginStage(runDir, taskId, ROLE_LABELS.tester);
+    await doneStage(runDir, taskId, ROLE_LABELS.tester, summary);
+    stages.signoff = { taskId, status: "completed", summary };
   }
 
-  const failedStage = STAGES.find((stage) => stages[stage.id]?.status === "failed");
-  const blockedStage = STAGES.find((stage) => stages[stage.id]?.status === "blocked");
+  const allStages = [...STAGES, ...qaTasks.map(task => ({ id: task.id, stateStage: task.id }))];
+  const failedStage = allStages.find((stage) => stages[stage.id]?.status === "failed");
+  const blockedStage = allStages.find((stage) => stages[stage.id]?.status === "blocked");
 
   const usageRecords = await readExecutions(runDir);
   const usageSummary = usageRecords.length > 0 ? summarizeUsage(usageRecords) : null;
 
   let message: string;
   let status: WorkflowResult["status"];
-  if (failedStage) {
+  if (stages.approval?.status === "blocked") {
+    message = stages.approval.summary;
+    status = "blocked";
+  } else if (failedStage) {
     message = `${failedStage.stateStage} ล้มเหลว: ${stages[failedStage.id].summary}`;
     status = "failed";
   } else if (blockedStage) {
     message = `${blockedStage.stateStage} ถูก block: ${stages[blockedStage.id].summary}`;
     status = "blocked";
   } else {
-    const passed = Object.values(stages).filter((stage) => stage.status === "completed").length;
+    const passed = new Set(Object.values(stages).filter((stage) => stage.status === "completed").map((stage) => stage.taskId)).size;
     const skipped = Object.values(stages).filter((stage) => stage.status === "skipped").length;
     message = `เสร็จ ${passed} stage${skipped ? `, skipped ${skipped}` : ""}`;
     status = "completed";

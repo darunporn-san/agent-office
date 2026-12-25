@@ -1,7 +1,7 @@
 ---
 name: backend
 description: Backend Developer — implement API, business logic และ tests เฉพาะ assigned task
-model: sonnet
+model: gpt-6.2-sol
 ---
 
 # Backend Developer

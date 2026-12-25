@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "QA task artifact",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["projectId", "runId", "taskId", "attempt", "artifactVersion", "requirementVersion",
+    "category", "sourceArtifactVersions", "targetBuild", "environment", "testScope", "status", "evidenceReferences", "data"],
+  "properties": {
+    "projectId": { "type": "string", "minLength": 1 },
+    "runId": { "type": "string", "minLength": 1 },
+    "taskId": { "type": "string", "minLength": 1 },
+    "attempt": { "type": "number" },
+    "artifactVersion": { "type": "number", "enum": [1] },
+    "requirementVersion": { "type": "string", "minLength": 1 },
+    "category": { "type": "string", "enum": ["planning", "execution", "completion"] },
+    "sourceArtifactVersions": { "type": "object" },
+    "targetBuild": { "type": ["string", "null"] },
+    "environment": { "type": ["string", "null"] },
+    "testScope": { "type": "string", "minLength": 1 },
+    "status": { "type": "string", "enum": ["completed", "PASS", "FAIL", "BLOCKED", "SKIPPED", "NOT_RUN"] },
+    "evidenceReferences": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "data": { "type": "object" }
+  }
+}

@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, readFile, readdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { CHATGPT_SOL } from "../../src/config/agents.ts";
 import type { AgentRunRequest, AgentRunResult, Handoff } from "../../orchestrator/types.ts";
+import { defaultWorkflow, validWorkflow } from "../../src/data/workflow.ts";
 
 const scratchRuns = await mkdtemp(path.join(tmpdir(), "agent-runs-test-"));
 const scratchProject = await mkdtemp(path.join(tmpdir(), "agent-project-test-"));
@@ -118,6 +118,121 @@ async function fakeRunner(request: AgentRunRequest): Promise<AgentRunResult> {
 
 const silent = { info() {}, warn() {}, error() {} };
 
+test("SA starts only after BA succeeds in the same run", async () => {
+  const result = await runWorkflow({
+    runId: "test-ba-failure-stops-sa",
+    requirementPath: requirementFile,
+    roles: ["ba", "sa"],
+    stopAfter: "sa",
+    autoApprove: true,
+  }, silent, undefined, async (request) => {
+    const response = await fakeRunner(request);
+    return { ...response, status: "failed", handoff: null, error: "BA failed", retryable: false };
+  });
+  assert.equal(result.stages.ba.status, "failed");
+  assert.equal(result.stages.sa.status, "blocked");
+  assert.equal(result.handoffs["sa-sa"], undefined);
+});
+
+test("a complete impact assessment skips unaffected roles on an update", async () => {
+  const result = await runWorkflow({
+    runId: "test-impact",
+    requirementPath: requirementFile,
+    previousRequirementsPath: requirementFile,
+    roles: ["ba", "sa"],
+    stopAfter: "sa",
+    autoApprove: true,
+  }, silent, undefined, async (request) => {
+    assert.equal(request.role, "ba");
+    const response = await fakeRunner(request);
+    response.handoff!.artifacts[0].content = JSON.stringify({
+      "requirements.md": "### FR-01\nChange button label",
+      impact: { complete: true, ids: ["FR-01"], roles: ["ux-ui", "frontend"] },
+    });
+    return response;
+  });
+  assert.equal(result.status, "completed");
+  assert.equal(result.stages.sa.status, "skipped");
+  assert.deepEqual(Object.keys(result.handoffs), ["ba-ba"]);
+});
+
+test("rejecting the BA requirements prevents the planning group from starting", async () => {
+  const runId = "test-reject-requirements";
+  const office = path.join(scratchRuns, runId, ".agent-office");
+  const execution = runWorkflow({
+    runId, requirementPath: requirementFile, roles: ["ba", "sa"], stopAfter: "sa",
+  }, silent, undefined, fakeRunner);
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const state = await readFile(path.join(office, "state.json"), "utf8").then(JSON.parse).catch(() => null);
+    if (state?.awaitingApproval) {
+      await writeFile(path.join(office, "approval.json"), JSON.stringify({ decision: "reject" }));
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  const result = await execution;
+  assert.equal(result.status, "blocked");
+  assert.equal(result.stages.approval.status, "blocked");
+  assert.equal(result.stages.sa, undefined);
+});
+
+test("workflow toggles skip tasks and block missing dependencies without changing other tasks", async () => {
+  const workflow = defaultWorkflow();
+  assert.ok(validWorkflow(workflow));
+  const content = await readFile(requirementFile, "utf8");
+  const snapshot = path.join(scratchProject, "workflow-snapshot.json");
+  workflow.disabled = ["requirement-review", "contract", "test-plan"];
+  await writeFile(snapshot, JSON.stringify({ version: 1, content, workflow }));
+  const result = await runWorkflow({
+    runId: "test-workflow-toggles", requirementPath: requirementFile, requirementSnapshotPath: snapshot,
+    roles: ["ba", "sa", "tester"], autoApprove: true, stopAfter: "sa",
+  }, silent, undefined, fakeRunner);
+  assert.equal(result.stages["functional-test-cases"].status, "blocked");
+  assert.match(result.stages["functional-test-cases"].summary, /acceptance-criteria/);
+  assert.equal(result.stages["test-plan"], undefined);
+  assert.equal(result.handoffs["test-plan-tester"], undefined);
+  assert.equal(result.stages.sa.status, "completed");
+  const packet = JSON.parse(await readFile(path.join(result.runDir, ".agent-office/context/sa-sa.json"), "utf8"));
+  assert.deepEqual(packet.inputs.currentRequirement, undefined);
+  assert.ok(packet.constraints.some((line: string) => line.includes("ห้ามทำงานที่ปิดไว้ API Contract")));
+  workflow.dependencies.analysis = ["criteria"];
+  assert.equal(validWorkflow(workflow), false);
+});
+
+test("BA, SA and Tester without developers only prepare test cases", async () => {
+  const result = await runWorkflow({
+    runId: "test-planning-only",
+    requirementPath: requirementFile,
+    roles: ["ba", "sa", "tester"],
+    autoApprove: true,
+  }, silent, undefined, async (request) => {
+    const response = await fakeRunner(request);
+    if (request.role === "ba") {
+      response.handoff!.artifacts[0].content = JSON.stringify({
+        acceptanceCriteria: [{ id: "AC-01", description: "Add an item" }],
+      });
+    }
+    if (request.role === "tester") {
+      assert.equal(request.taskId, "test-plan-tester");
+      assert.equal(request.tools, "");
+      assert.match(request.prompt, /AC-01/);
+      response.handoff!.artifacts = [{
+        name: "test-plan.json",
+        path: ".agent-office/artifacts/test-plan.json",
+        mediaType: "application/json",
+        content: JSON.stringify({ cases: [{ id: "TC-01", acceptanceCriteriaIds: ["AC-01"] }] }),
+      }];
+    }
+    return response;
+  });
+  assert.equal(result.status, "completed");
+  assert.equal(result.stages["test-plan"].status, "completed");
+  assert.equal(result.stages["test-cases"], undefined);
+  assert.equal(result.stages.test, undefined);
+  assert.equal(result.stages.regression, undefined);
+  assert.equal(result.stages.signoff, undefined);
+});
+
 test("phase 1-2 executes only BA and SA", async () => {
   assert.deepEqual([...EXECUTABLE_ROLES], ["ba", "sa"]);
 
@@ -128,6 +243,7 @@ test("phase 1-2 executes only BA and SA", async () => {
       requirementPath: requirementFile,
       roles: ["ba", "sa", "backend", "frontend"],
       stopAfter: "sa",
+      autoApprove: true,
     },
     silent,
     undefined,
@@ -140,6 +256,8 @@ test("phase 1-2 executes only BA and SA", async () => {
   );
   assert.equal(result.stages.ba.status, "completed");
   assert.equal(result.stages.sa.status, "completed");
+  const state = JSON.parse(await readFile(path.join(result.runDir, ".agent-office", "state.json"), "utf8"));
+  assert.deepEqual(state.stages.map((stage: { name: string }) => stage.name), ["01-ba", "01-approval", "02-sa"]);
   // stopAfter=sa หยุดก่อน backend จึงยังไม่มี record (ไม่ execute)
   assert.equal(result.stages.backend, undefined);
 
@@ -156,8 +274,8 @@ test("phase 1-2 executes only BA and SA", async () => {
   );
   assert.equal(full.stages.backend.status, "skipped");
   assert.match(full.stages.backend.summary, /Phase 1–2/);
-  assert.equal(calls[0].model, "haiku");
-  assert.equal(calls[1].model, "sonnet");
+  assert.equal(calls[0].model, "gpt-6.2-sol");
+  assert.equal(calls[1].model, "gpt-6.2-sol");
   assert.notEqual(calls[0].sessionId, calls[1].sessionId);
 });
 
@@ -169,6 +287,7 @@ test("context packet and prompt contain shared rules and role instructions", asy
       requirementPath: requirementFile,
       roles: ["ba", "sa"],
       stopAfter: "sa",
+      autoApprove: true,
     },
     silent,
     undefined,
@@ -211,6 +330,7 @@ test("disabled agent is not executed and SA blocks without external artifact", a
         requirementPath: requirementFile,
         roles: ["ba", "sa"],
         stopAfter: "sa",
+        autoApprove: true,
       },
       silent,
       undefined,
@@ -256,6 +376,7 @@ test("external artifact allows SA to run when BA is disabled", async () => {
         requirementPath: requirementFile,
         roles: ["ba", "sa"],
         stopAfter: "sa",
+        autoApprove: true,
       },
       silent,
       undefined,
@@ -279,6 +400,7 @@ test("artifact reuse avoids second LLM call when input is unchanged", async () =
     requirementPath: requirementFile,
     roles: ["ba", "sa"] as const,
     stopAfter: "sa",
+    autoApprove: true,
   };
   const first = await runWorkflow({ ...options, roles: [...options.roles] }, silent, undefined, fakeRunner);
   assert.equal(first.stages.ba.status, "completed");
@@ -312,6 +434,7 @@ test("requirement delta is passed to BA and changes artifact content", async () 
       requirementPath: updatedRequirement,
       roles: ["ba", "sa"],
       stopAfter: "sa",
+      autoApprove: true,
       previousRequirementsPath: previous,
       requirementVersion: "2.0.0",
     },
@@ -473,6 +596,7 @@ test("ChatGPT Sol uses signed-in Codex without forwarding the API key", async (t
     else process.env.OPENAI_API_KEY = previousKey;
   });
   const handoff = makeHandoff({ role: "ba", runId, taskId: "ba-ba" });
+  const saHandoff = makeHandoff({ role: "sa", runId, taskId: "sa-sa" });
   const document = "# Business Requirements\n\n## Functional Requirements\n\n- **FR-01** เพิ่มสินค้าลงตะกร้า\n";
   handoff.artifacts[0].content = JSON.stringify({ markdown: document });
   await writeFile(fakeCodex, `
@@ -488,20 +612,24 @@ test("ChatGPT Sol uses signed-in Codex without forwarding the API key", async (t
       assert.ok(existsSync(".agent-office/login-checked"));
       assert.ok(args.includes("exec") && args.includes("--json") && args.includes("read-only"));
       assert.equal(args[args.indexOf("--model") + 1], "gpt-6.2-sol");
-      assert.ok(readFileSync(0, "utf8").includes("เพิ่มสินค้าลงตะกร้า"));
+      const prompt = readFileSync(0, "utf8");
+      assert.ok(prompt.includes("เพิ่มสินค้าลงตะกร้า"));
+      const isSa = prompt.includes("sa-sa");
+      assert.ok(args.includes('model_reasoning_effort="' + (isSa ? "medium" : "low") + '"'));
       const schema = JSON.parse(readFileSync(args[args.indexOf("--output-schema") + 1], "utf8"));
       assert.ok(schema.properties.nextActions.items.required.includes("agent"));
-      console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text:JSON.stringify(${JSON.stringify(handoff)})}}));
+      console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text:JSON.stringify(isSa ? ${JSON.stringify(saHandoff)} : ${JSON.stringify(handoff)})}}));
       console.log(JSON.stringify({type:"turn.completed",usage:{input_tokens:52,cached_input_tokens:2,output_tokens:20}}));
     }
   `, "utf8");
 
   const result = await runWorkflow({
-    runId, requirementPath: requirementFile, roles: ["ba"], stopAfter: "ba", baModel: CHATGPT_SOL,
+    runId, requirementPath: requirementFile, roles: ["ba", "sa"], stopAfter: "sa", autoApprove: true,
   }, silent);
 
   assert.equal(result.status, "completed", result.message);
-  assert.equal(result.usage?.totalInputTokens, 50);
+  assert.equal(result.usage?.totalInputTokens, 100);
+  assert.equal(result.stages.sa.status, "completed");
   const artifacts = path.join(result.runDir, ".agent-office", "artifacts");
   assert.deepEqual(JSON.parse(await readFile(path.join(artifacts, "requirements.json"), "utf8")), { markdown: document });
   assert.equal(await readFile(path.join(artifacts, "requirements.md"), "utf8"), document);
@@ -514,7 +642,7 @@ test("successful runs update the BA and SA documents in their agent folders", as
   const requirement = "# Project requirement";
   await writeFile(requirementPath, requirement, "utf8");
   const run = (runId: string) => runWorkflow({
-    runId, projectDir, requirementPath, roles: ["ba", "sa"], stopAfter: "sa",
+    runId, projectDir, requirementPath, roles: ["ba", "sa"], stopAfter: "sa", autoApprove: true,
   }, silent, undefined, async (request) => {
     const result = await fakeRunner(request);
     const artifact = result.handoff!.artifacts[0];

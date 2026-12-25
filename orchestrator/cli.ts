@@ -12,8 +12,8 @@ options:
   --requirement <path>        ไฟล์ requirement (.md) [default: ../shopping-cart-requirement.md]
   --project-dir <path>        โฟลเดอร์โปรเจกต์สำหรับบันทึกผลส่งมอบเมื่อรอบสำเร็จ
   --agents <list>             role ที่จะรัน คั่นด้วย comma [default: ${EXECUTABLE_ROLES.join(",")}]
-  --ba-model <model>          โมเดลสำหรับ BA: ${Object.keys(BA_MODELS).join(", ")} [default: haiku]
-  --from <stage>              เริ่มตั้งแต่ stage นี้ (ba,sa,backend,frontend,review,test)
+  --ba-model <model>          โมเดลสำหรับ BA: ${Object.keys(BA_MODELS).join(", ")} [default: chatgpt:gpt-6.2-sol]
+  --from <stage>              เริ่มตั้งแต่ stage นี้ (ba,test-plan,ux-ui,sa,backend,frontend,test-cases,review,test,regression)
   --stop-after <stage>        หยุดหลัง stage นี้ ไม่รัน stage ถัดไป เช่น ba หรือ sa
   --previous-requirement <p>  requirements เวอร์ชันก่อน สำหรับ BA delta analysis
   --requirement-version <v>   เวอร์ชัน requirement ปัจจุบัน [default: 1.0.0]
@@ -22,8 +22,9 @@ options:
   --help                      แสดงวิธีใช้
 
 หมายเหตุ:
-  - Phase 1–2 execute ได้เฉพาะ BA/SA (เปลี่ยนได้ด้วย env AGENT_EXECUTABLE_ROLES)
-  - ถ้าไม่ระบุ --stop-after จะหยุดรออนุมัติ architecture จาก Dashboard หลัง SA`;
+  - ค่าเริ่มต้นเปิด BA/SA และรองรับ Tester เฉพาะ test-plan เมื่อเลือก tester
+  - เมื่อเปิด tester จะเตรียม test-plan หลัง BA และรันทดสอบเมื่อ dependency พร้อม
+  - เมื่อมีงานต่อจาก BA จะรออนุมัติ Requirement ก่อนเริ่มออกแบบ`;
 
 function parseArgs(argv: string[]): Record<string, string | boolean> {
   const parsed: Record<string, string | boolean> = {};

@@ -1,7 +1,7 @@
 ---
 name: frontend
 description: Frontend Developer — implement UI และ API integration เฉพาะ assigned task โดย reuse components เดิม
-model: sonnet
+model: gpt-6.2-sol
 ---
 
 # Frontend Developer

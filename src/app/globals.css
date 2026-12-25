@@ -157,7 +157,7 @@ button {
 
 .dashboard {
   display: grid;
-  grid-template-columns: 220px minmax(0, 1fr) minmax(280px, 350px);
+  grid-template-columns: 230px minmax(0, 1fr) 310px;
   gap: 10px;
   padding: 10px;
   align-items: start;
@@ -165,7 +165,7 @@ button {
 
 .col-left,
 .col-main,
-.col-stats {
+.col-details {
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1748,26 +1748,28 @@ button {
 
 /* ---------- responsive ---------- */
 
-@media (max-width: 1600px) {
-  .dashboard {
-    grid-template-columns: 210px minmax(0, 1fr) 340px;
-  }
+.requirement-versions ul {
+  max-height: 190px;
+  overflow-y: auto;
+}
 
+.requirement-versions a {
+  color: var(--cyan);
+}
+
+@media (max-width: 1600px) {
   .nav span {
     padding: 6px 8px;
   }
 }
 
-@media (max-width: 1250px) {
+@media (max-width: 1050px) {
   .dashboard {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .col-left,
-  .col-main,
-  .col-stats {
-    grid-column: 1;
-    grid-row: auto;
+  .col-main {
+    grid-row: 1;
   }
 
   .nav {
@@ -1945,7 +1947,7 @@ button {
 
   .col-left,
   .col-main,
-  .col-stats {
+  .col-details {
     gap: 8px;
     min-height: 0;
   }
@@ -2191,7 +2193,7 @@ button {
   .dashboard,
   .col-left,
   .col-main,
-  .col-stats {
+  .col-details {
     gap: 6px;
   }
 
@@ -2236,7 +2238,7 @@ button {
   overflow: hidden;
 }
 
-.col-stats .panel-head h2,
+.col-details .panel-head h2,
 .col-left .panel-head h2 {
   font-size: 11px;
   letter-spacing: 0.3px;

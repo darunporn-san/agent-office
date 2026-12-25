@@ -3,8 +3,8 @@ import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { agents, CHATGPT_SOL } from "@/config/agents";
-import { EXECUTABLE_ROLES, isRoleEnabled, loadTeamConfig } from "../../orchestrator/config";
+import { isRoleEnabled, loadTeamConfig } from "../../orchestrator/config";
+import { ROLE_KEYS } from "../../orchestrator/types";
 import { workflowStagesFor } from "../../orchestrator/workflow-engine";
 import { REQUIREMENT_FILE, REQUIREMENT_RUN_SNAPSHOT, type ProjectInfo, type RequirementRunSnapshot } from "@/data/projects";
 import { getDb } from "./db";
@@ -13,6 +13,10 @@ import { getTeamConfig } from "./projects-repo";
 import { baselineVersion, findBaBaseline, versionedRequirement, withRequirementLock } from "./requirement-versions";
 import { runDir, runsRoot, stateFile } from "./runner";
 import { readRequirement, validateRequirementContent, WorkspaceError } from "./workspace";
+import { getWorkflow } from "./project-workflow";
+import { TASKS, taskWarnings } from "@/data/workflow";
+import { QA_TASKS, qaInScope } from "@/data/qa";
+import { isExecutableInPhase } from "../../orchestrator/config";
 
 const runFile = promisify(execFile);
 const LAUNCH_TIMEOUT_MS = 30_000;
@@ -138,26 +142,42 @@ export async function startProjectRun(project: ProjectInfo) {
   const requirement = path.join(project.path, REQUIREMENT_FILE);
   const team = getTeamConfig(project.id);
   const globalTeam = await loadTeamConfig();
-  const stages = workflowStagesFor(EXECUTABLE_ROLES.filter((role) => team?.enabled[role] && isRoleEnabled(globalTeam, role)));
+  const stages = workflowStagesFor(ROLE_KEYS.filter((role) =>
+    team?.enabled[role] && isRoleEnabled(globalTeam, role),
+  ));
+  const workflow = getWorkflow(project.id);
+  const selected = stages.filter((stage) => stage.role !== "tester" && TASKS.some((task) => task.stage === stage.id && !workflow.disabled.includes(task.id)));
+  const hasDev = stages.some((stage) => ["frontend", "backend"].includes(stage.role));
+  const qa = stages.some((stage) => stage.role === "tester") && QA_TASKS.some((task) =>
+    !workflow.disabled.includes(task.id) && qaInScope(task.id, isExecutableInPhase("tester"), hasDev, workflow.qa));
   if (!stages.length) throw new WorkspaceError("เปิดใช้งาน Agent ที่รันได้ใน Configure Team ก่อนเริ่มรอบงาน", 409);
-  const baModel = team?.baModel ?? agents.ba;
-  const usesOpenAiApi = baModel !== agents.ba && baModel !== CHATGPT_SOL;
-  if (usesOpenAiApi && stages.some((stage) => stage.role === "ba") && !process.env.OPENAI_API_KEY?.trim()) {
-    throw new WorkspaceError("ตั้งค่า OPENAI_API_KEY บนเซิร์ฟเวอร์ Dashboard ก่อนรัน BA ด้วย GPT", 409);
-  }
-
+  if (!selected.length && !qa) throw new WorkspaceError("เปิด Task ที่รันได้ใน Workflow ก่อนเริ่มรอบงาน", 409);
   const snapshot = await withRequirementLock(project.id, async (): Promise<RequirementRunSnapshot> => {
     const current = await readRequirement(project.path);
     if (!current.exists) throw new WorkspaceError("เพิ่ม requirement.md ก่อนเริ่มรอบงาน", 409);
     const content = validateRequirementContent(current.preview);
     const baseline = await findBaBaseline(project, runs);
+    const inputs = baseline?.content === content ? Object.keys(baseline.artifacts) : [];
+    const warnings = taskWarnings(workflow, new Set(stages.map((stage) => stage.role)), inputs,
+      new Set(stages.map((stage) => stage.id)));
+    if (warnings.size) {
+      const [id, reason] = warnings.entries().next().value!;
+      throw new WorkspaceError(`${TASKS.find((task) => task.id === id)?.taskName} · ${reason}`, 409);
+    }
     const { version } = await versionedRequirement(project, current, baseline);
     const previous = baseline && baselineVersion(project.id, baseline);
     if (version === undefined) throw new WorkspaceError("บันทึกเวอร์ชัน requirement ไม่สำเร็จ", 500);
+    if (workflow.qa?.approved && workflow.qa.requirementVersion !== version) {
+      throw new WorkspaceError("Approved artifacts ต้องตรงกับ Requirement เวอร์ชันล่าสุด", 409);
+    }
     return {
+      projectId: project.id,
       version,
       content,
-      before: baseline && previous ? { version: previous, content: baseline.content, report: baseline.report } : undefined,
+      workflow,
+      before: baseline && previous ? {
+        version: previous, content: baseline.content, report: baseline.report, artifacts: baseline.artifacts,
+      } : undefined,
     };
   });
 
@@ -170,10 +190,9 @@ export async function startProjectRun(project: ProjectInfo) {
     "--requirement", requirement,
     "--requirement-snapshot", snapshotFile,
     "--project-dir", project.path,
-    "--agents", stages.map((stage) => stage.role).join(","),
+    "--agents", [...new Set(stages.map((stage) => stage.role))].join(","),
   ];
-  if (baModel !== agents.ba) args.push("--ba-model", baModel);
-  if (stages.every((stage) => stage.role === "ba" || stage.role === "sa")) {
+  if (!qa && stages.every((stage) => stage.id === "ba" || stage.parallelGroup === "planning")) {
     args.push("--stop-after", stages[stages.length - 1].id);
   }
 

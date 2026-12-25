@@ -5,10 +5,13 @@ import { agentDocumentsPath, PROJECT_DOCUMENTS_DIR } from "../src/data/projects.
 import { BA_REQUIREMENTS_MARKDOWN } from "../src/lib/requirements-markdown.ts";
 import { artifactsDir } from "./paths.ts";
 import type { Handoff, RoleKey } from "./types.ts";
+import { qaById } from "../src/data/qa.ts";
 
 const DOCUMENTS = new Set([
   "architecture.md", "architecture.json", "implementation-plan.json", "openapi.yaml",
-  "design-spec.json", "review-report.json", "test-report.json", "bug-report.json", "deployment-report.json",
+  "design-spec.json", "review-report.json", "test-plan.json", "test-cases.json",
+  "test-report.json", "regression-report.json", "bug-report.json", "deployment-report.json",
+  "qa-summary.json", "environment.json", "ci-config.json",
 ]);
 const PROTECTED_DIRECTORIES = new Set([".git", ".agent-office", ".agents", ".claude", ".codex", ".aws", "node_modules"]);
 
@@ -168,7 +171,9 @@ export async function publishProjectOutputs(
       const relative = relativeFile(artifact.path);
       const filename = path.posix.basename(relative);
       if (handoff.agent === "ba" && filename === BA_REQUIREMENTS_MARKDOWN) continue;
-      if (relative.startsWith(documentsPrefix)) {
+      if (handoff.agent === "tester" && qaById.has(handoff.taskId) && relative.startsWith(".agent-office/artifacts/qa/")) {
+        addFile(`${folder}/${filename}`, relative, artifact.content);
+      } else if (relative.startsWith(documentsPrefix)) {
         addFile(documentPath(relative), relative, artifact.content);
       } else if (DOCUMENTS.has(filename)) {
         addFile(`${folder}/${filename}`, relative, artifact.content);

@@ -23,6 +23,6 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   } catch (error) {
     if (error instanceof WorkspaceError) return NextResponse.json({ error: error.message }, { status: error.status });
     console.error("Could not start project run", error);
-    return NextResponse.json({ error: "เริ่ม Orchestrator ไม่สำเร็จ ตรวจสอบว่าติดตั้ง Claude Code แล้ว" }, { status: 500 });
+    return NextResponse.json({ error: "เริ่ม Orchestrator ไม่สำเร็จ ตรวจสอบว่าติดตั้ง Codex CLI แล้ว" }, { status: 500 });
   }
 }
