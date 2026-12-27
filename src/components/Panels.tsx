@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useRef, useState, type ReactNode } from "react";
-import { REQUIREMENT_FILE, REQUIREMENT_MAX_BYTES, type ProjectInfo, type RequirementInfo } from "@/data/projects";
+import { NAME_MAX, REQUIREMENT_FILE, REQUIREMENT_MAX_BYTES, type ProjectInfo, type RequirementInfo } from "@/data/projects";
 import type { ProjectRunIndex } from "@/data/run";
 
 export function Panel({
@@ -26,17 +26,76 @@ export function Panel({
 
 export function ProjectOverviewPanel({
   project,
+  onSaved,
   requirement,
   baDocument,
   agentFolders,
 }: {
   project: ProjectInfo;
+  onSaved?: (project: ProjectInfo) => void;
   requirement: RequirementInfo | null;
   baDocument?: string;
   agentFolders?: ProjectRunIndex["projectAgentFolders"];
 }) {
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(project.name);
+  const [git, setGit] = useState("keep");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  async function save() {
+    setSaving(true);
+    setError("");
+    try {
+      const response = await fetch(`/api/projects/${encodeURIComponent(project.id)}`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, git }),
+      });
+      const data = await response.json();
+      if (!response.ok || !data.project) throw new Error(data.error || "บันทึกไม่สำเร็จ");
+      onSaved?.(data.project);
+      setEditing(false);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "บันทึกไม่สำเร็จ");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
     <Panel icon="❖" title="PROJECT OVERVIEW">
+      {editing ? (
+        <form className="overview" onSubmit={event => { event.preventDefault(); void save(); }}>
+          <label>ชื่อโปรเจกต์
+            <input className="intake-text" style={{ display: "block", width: "100%", margin: "6px 0" }}
+              value={name} maxLength={NAME_MAX} required disabled={saving}
+              onChange={event => setName(event.target.value)} />
+          </label>
+          <label>Git
+            <select className="intake-text" style={{ display: "block", width: "100%", margin: "6px 0" }}
+              value={git} disabled={saving} onChange={event => setGit(event.target.value)}>
+              <option value="keep">คงการตั้งค่าเดิม</option>
+              <option value="refresh">ตรวจสอบ Repository และ Branch</option>
+              {!project.isGit && <option value="init">เปิดใช้ Git และสร้าง Repository หากยังไม่มี</option>}
+              <option value="off">ปิดการแสดง Git ในโปรเจกต์</option>
+            </select>
+          </label>
+          {git === "init" && <p className="office-note">สร้าง .git ในโฟลเดอร์โปรเจกต์หากยังไม่มี Repository</p>}
+          {git === "off" && <p className="office-note">เก็บไฟล์ .git และประวัติเดิมไว้</p>}
+          {error && <p className="run-error" role="alert">{error}</p>}
+          <div className="intake-buttons">
+            <button type="submit" className="mini-btn green" disabled={saving || !name.trim()}>บันทึก</button>
+            <button type="button" className="mini-btn" disabled={saving} onClick={() => setEditing(false)}>ยกเลิก</button>
+          </div>
+        </form>
+      ) : (
+        <button type="button" className="mini-btn" onClick={() => {
+          setName(project.name);
+          setGit("keep");
+          setError("");
+          setEditing(true);
+        }}>แก้ไขชื่อและ Git</button>
+      )}
       <dl className="overview">
         <dt>Location</dt>
         <dd className="link" title={project.path}>{project.path || "—"}</dd>
@@ -57,7 +116,7 @@ export function ProjectOverviewPanel({
           {project.isGit ? (
             <span className="green-text">⑂ {project.branch ?? "repository (no commits yet)"}</span>
           ) : (
-            <span className="muted">Not a git repository</span>
+            <span className="muted">ไม่ได้เปิดใช้ Git</span>
           )}
         </dd>
         <dt>Requirement</dt>

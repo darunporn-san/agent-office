@@ -250,7 +250,9 @@ test("project selection authorizes all eight roles independently of CLI defaults
   }, silent, undefined, async request => {
     seen.add(request.role);
     const response = await fakeRunner(request);
+    response.handoff!.projectId = "demo";
     const outputs: Record<string, Record<string, unknown>> = {
+      ba: { "requirements.json": { userStories: [{ id: "US-01" }], acceptanceCriteria: [{ id: "AC-01" }] } },
       sa: { "architecture.json": {}, "implementation-plan.json": { tasks: [{ owner: "backend" }, { owner: "frontend" }] } },
       "ux-ui": { "design-spec.json": { screens: ["Home"] } },
       reviewer: { "review-report.json": { testableBuild: true } },
@@ -381,7 +383,9 @@ test("disabled agent is not executed and SA blocks without external artifact", a
   }
 });
 
-test("external artifact allows SA to run when BA is disabled", async () => {
+test("external artifact requires a valid approval for the current revision when BA is disabled", async () => {
+  const { createHash } = await import("node:crypto");
+  const hash = (text: string) => createHash("sha256").update(JSON.stringify(text)).digest("hex");
   const runDir = path.join(scratchRuns, "test-external");
   await mkdir(path.join(runDir, ".agent-office", "artifacts"), { recursive: true });
   await writeFile(
@@ -417,11 +421,37 @@ test("external artifact allows SA to run when BA is disabled", async () => {
       undefined,
       fakeRunner,
     );
-    assert.deepEqual(
-      calls.map((call) => call.role),
-      ["sa"],
-    );
-    assert.equal(result.stages.sa.status, "completed");
+    assert.equal(result.stages.sa.status, "blocked");
+    assert.equal(calls.length, 0);
+    const content = JSON.stringify({ userStories: [{ id: "US-01" }], acceptanceCriteria: [{ id: "AC-01", description: "Login" }] });
+    const config = JSON.parse(await readFile(teamFile, "utf8"));
+    const entry = config.externalArtifacts.ba[0];
+    const approval = {
+      decision: "approve", requirementVersion: "1.0.0",
+      requirementHash: hash(await readFile(requirementFile, "utf8")), artifactHash: hash(content),
+    };
+    const { evaluateReadiness } = await import("../../src/data/readiness.ts");
+    await writeFile(path.join(runDir, entry.path), content);
+    const { approvedExternalArtifact } = await import("../../src/data/execution-policy.ts");
+    for (const change of [{ decision: "reject" }, { requirementVersion: "2.0.0" }, { requirementHash: "wrong" }, { artifactHash: "wrong" }, {}]) {
+      entry.approval = { ...approval, ...change };
+      await writeFile(teamFile, JSON.stringify(config));
+      const next = await runWorkflow({
+        runId: "test-external", requirementPath: requirementFile, roles: ["ba", "sa"], stopAfter: "sa", autoApprove: true,
+      }, silent, undefined, fakeRunner);
+      assert.equal(next.stages.sa.status, Object.keys(change).length ? "blocked" : "completed");
+      const evidence = entry.approval;
+      const parity = evaluateReadiness({
+        workflow: defaultWorkflow(), enabled: { ba: false, sa: true }, requirementVersion: 1,
+        requirement: await readFile(requirementFile, "utf8"),
+        artifacts: { "requirements.json": {
+          content, requirementVersion: Number(evidence.requirementVersion.split(".")[0]),
+          approved: approvedExternalArtifact(evidence, "1.0.0", approval.requirementHash, hash(content), content),
+        } },
+      });
+      assert.equal(parity.stages.get("sa")?.canRun, next.stages.sa.status === "completed");
+    }
+    assert.deepEqual(calls.map(call => call.role), ["sa"]);
   } finally {
     if (previous === undefined) delete process.env.AGENT_TEAM_CONFIG;
     else process.env.AGENT_TEAM_CONFIG = previous;

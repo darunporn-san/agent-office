@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -42,18 +42,26 @@ export function resolveUserPath(raw: string): string {
   return path.resolve(expanded);
 }
 
+async function gitExecutable() {
+  if (process.platform === "win32") {
+    const installed = path.join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "cmd", "git.exe");
+    if (await access(installed).then(() => true, () => false)) return installed;
+  }
+  return "git";
+}
+
 async function git(cwd: string, args: string[]): Promise<string | null> {
   try {
-    const { stdout } = await run("git", ["-C", cwd, ...args], { timeout: 8000, windowsHide: true });
+    const { stdout } = await run(await gitExecutable(), ["-C", cwd, ...args], { timeout: 8000, windowsHide: true });
     return stdout.trim();
-  } catch {
+    } catch {
     return null;
   }
 }
 
 export async function isGitAvailable(): Promise<boolean> {
   try {
-    await run("git", ["--version"], { timeout: 5000, windowsHide: true });
+    await run(await gitExecutable(), ["--version"], { timeout: 5000, windowsHide: true });
     return true;
   } catch {
     return false;
@@ -110,6 +118,8 @@ export async function inspectPath(raw: string): Promise<PathInspection> {
       result.isGit = true;
       result.gitRoot = path.resolve(root);
       result.branch = (await git(resolved, ["symbolic-ref", "--short", "HEAD"])) || null;
+    } else if (await access(path.join(resolved, ".git")).then(() => true, () => false)) {
+      result.error = "พบ .git แต่ Git อ่าน Repository ไม่ได้ กรุณาตรวจสอบสิทธิ์โฟลเดอร์";
     }
   }
   return result;
@@ -138,6 +148,15 @@ export function validateRequirementContent(content: unknown): string {
   return content;
 }
 
+export async function initializeGit(target: string) {
+  try {
+    await run(await gitExecutable(), ["-C", target, "init"], { timeout: 15000, windowsHide: true });
+  } catch (error) {
+    throw new WorkspaceError(`git init failed: ${(error as Error).message}`, 500);
+  }
+  return { isGit: true, branch: (await git(target, ["symbolic-ref", "--short", "HEAD"])) || null };
+}
+
 export async function prepareWorkspace(input: CreateWorkspaceInput): Promise<WorkspaceResult> {
   const inspection = await inspectPath(input.path);
   if (inspection.error) throw new WorkspaceError(inspection.error, 400);
@@ -164,13 +183,7 @@ export async function prepareWorkspace(input: CreateWorkspaceInput): Promise<Wor
   let isGit = inspection.isGit;
   let branch = inspection.branch;
   if (wantsGit) {
-    try {
-      await run("git", ["-C", target, "init"], { timeout: 15000, windowsHide: true });
-    } catch (error) {
-      throw new WorkspaceError(`git init failed: ${(error as Error).message}`, 500);
-    }
-    isGit = true;
-    branch = (await git(target, ["symbolic-ref", "--short", "HEAD"])) || null;
+    ({ isGit, branch } = await initializeGit(target));
   }
 
   let requirementFile: string | null = inspection.hasRequirement ? REQUIREMENT_FILE : null;

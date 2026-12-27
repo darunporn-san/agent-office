@@ -12,7 +12,11 @@ export interface RoleBudget {
 
 export interface TeamConfig {
   agents: Record<string, { enabled: boolean }>;
-  externalArtifacts: Record<string, Array<{ name: string; path: string }>>;
+  externalArtifacts: Record<string, Array<{
+    name: string;
+    path: string;
+    approval?: import("../src/data/execution-policy.ts").ExternalApproval;
+  }>>;
 }
 
 export interface RoleProfile {

@@ -14,6 +14,7 @@ import { runDir, runsRoot, stateFile } from "./runner";
 import { readRequirement, validateRequirementContent, WorkspaceError } from "./workspace";
 import { getWorkflow } from "./project-workflow";
 import { TASKS, taskWarnings } from "@/data/workflow";
+import { approvalPolicy } from "@/data/execution-policy";
 import { QA_TASKS, qaInScope } from "@/data/qa";
 
 const runFile = promisify(execFile);
@@ -126,15 +127,25 @@ function launchWorkflow(projectId: string, runId: string, cwd: string, args: str
   });
 }
 
-export async function startProjectRun(project: ProjectInfo) {
-  const current = getLaunch(project.id);
-  if (current && launchIsActive(current)) return { runId: current.run_id, started: false };
+export function activeLaunchId(projectId: string) {
+  const current = getLaunch(projectId);
+  if (current && launchIsActive(current)) return current.run_id;
+}
 
-  const runs = await listRuns(project);
+export function activeManualRunId(runs: Awaited<ReturnType<typeof listRuns>>) {
   const manual = runs.find((run) =>
     run.active && !WEB_RUN_ID.test(run.runId) && Date.now() - run.updatedAt < MANUAL_RUN_STALE_MS,
   );
-  if (manual) return { runId: manual.runId, started: false };
+  return manual?.runId;
+}
+
+export async function startProjectRun(project: ProjectInfo) {
+  const current = activeLaunchId(project.id);
+  if (current) return { runId: current, started: false };
+
+  const runs = await listRuns(project);
+  const active = activeManualRunId(runs);
+  if (active) return { runId: active, started: false };
 
   if (!path.isAbsolute(project.path)) throw new WorkspaceError("โปรเจกต์นี้ยังไม่มีโฟลเดอร์", 409);
   const requirement = path.join(project.path, REQUIREMENT_FILE);
@@ -162,6 +173,13 @@ export async function startProjectRun(project: ProjectInfo) {
     const { version } = await versionedRequirement(project, current, baseline);
     const previous = baseline && baselineVersion(project.id, baseline);
     if (version === undefined) throw new WorkspaceError("บันทึกเวอร์ชัน requirement ไม่สำเร็จ", 500);
+    if (!selected.some(stage => stage.id === "ba") && selected.some(stage => stage.dependsOn.includes("ba")) &&
+        !approvalPolicy({ baRequested: false, revision: version, external: {
+          content: baseline?.artifacts["requirements.json"] ?? "",
+          approved: !!baseline?.approved && baseline.content === content, revision: baseline?.version ?? 0,
+        } })) {
+      throw new WorkspaceError("Missing approved external artifact for this revision", 409);
+    }
     if (workflow.qa?.approved && workflow.qa.requirementVersion !== version) {
       throw new WorkspaceError("Approved artifacts ต้องตรงกับ Requirement เวอร์ชันล่าสุด", 409);
     }
@@ -171,7 +189,7 @@ export async function startProjectRun(project: ProjectInfo) {
       content,
       workflow,
       before: baseline && previous ? {
-        version: previous, content: baseline.content, report: baseline.report, artifacts: baseline.artifacts,
+        approved: baseline.approved, version: previous, content: baseline.content, report: baseline.report, artifacts: baseline.artifacts,
         baHandoff: baseline.content === content ? baseline.baHandoff : undefined,
       } : undefined,
     };

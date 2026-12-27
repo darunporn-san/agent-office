@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties, type Mous
 import type { ProjectInfo, RequirementInfo, TeamRole } from "@/data/projects";
 import { activeOf, applyRun, liveWorkflow, runActivities, type ProjectRunIndex, type RunSnapshot } from "@/data/run";
 import type { Agent } from "@/data/types";
+import { followRunBlocker, validReadiness, type ReadinessResponse } from "@/data/readiness-response";
 import "./office.css";
 import { Panel, ProjectOverviewPanel, RequirementHistory, RequirementIntakePanel } from "./Panels";
 import { PixelCorner, PixelDesk, PixelFace } from "./PixelScene";
@@ -22,6 +23,7 @@ const STATUS_LABEL = {
 const STALL_MS = 30 * 60_000;
 const HEARTBEAT_STALL_MS = 20_000;
 const RUN_POLL_MS = 700;
+const IDLE_CHECK_MS = 20_000;
 const STARTUP_GRACE_MS = 30_000;
 const runClock = new Intl.DateTimeFormat("th-TH", { dateStyle: "short", timeStyle: "short" });
 
@@ -42,9 +44,17 @@ function toAgent(member: TeamRole): Agent {
   };
 }
 
-export function AgentOffice({ project, openTeamConfig = false }: { project: ProjectInfo; openTeamConfig?: boolean }) {
+export function AgentOffice({ project, openTeamConfig = false, onProjectSaved }: {
+  project: ProjectInfo;
+  openTeamConfig?: boolean;
+  onProjectSaved?: (project: ProjectInfo) => void;
+}) {
   const [workflow, showWorkflow] = useState(false);
   const [workflowDirty, setWorkflowDirty] = useState(false);
+  const [readiness, setReadiness] = useState<ReadinessResponse | null>(null);
+  const [readinessError, setReadinessError] = useState("");
+  const [checking, setChecking] = useState(true);
+  const readinessRequest = useRef<AbortController | null>(null);
   const [team, setTeam] = useState<TeamRole[] | null>(null);
   const [teamError, setTeamError] = useState<string | null>(null);
   const [requirement, setRequirement] = useState<RequirementInfo | null>(null);
@@ -73,6 +83,48 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
   const runFinished = runState?.finished ?? false;
   const following = !!runId && !runFinished;
   const awaiting = !!runState?.awaitingApproval && !runFinished && !runError;
+
+  const refreshReadiness = useCallback(async (invalidate = false) => {
+    if (readinessRequest.current && !invalidate) return;
+    readinessRequest.current?.abort();
+    const controller = new AbortController();
+    readinessRequest.current = controller;
+    if (invalidate) setChecking(true);
+    try {
+      const response = await fetch(`/api/projects/${projectId}/readiness`, { cache: "no-store", signal: controller.signal });
+      if (!response.ok) {
+        const error = await response.json().catch(() => null);
+        throw new Error(error?.code === "SNAPSHOT_CHANGED" ? "Snapshot changed · Refresh Readiness" :
+          error?.code === "INVALID_WORKFLOW" ? "Invalid Workflow Configuration" : "Readiness validation failed");
+      }
+      const data: unknown = await response.json();
+      if (!validReadiness(data, project.id)) throw new Error("Invalid readiness response");
+      if (controller.signal.aborted) return;
+      setReadiness(previous => previous?.snapshotId === data.snapshotId ? previous : data);
+      setReadinessError("");
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setReadiness(null);
+        setReadinessError(error instanceof Error ? error.message : "Readiness validation failed");
+      }
+    } finally {
+      if (readinessRequest.current === controller) {
+        readinessRequest.current = null;
+        setChecking(false);
+      }
+    }
+  }, [project.id, projectId]);
+
+  useEffect(() => {
+    void refreshReadiness(true);
+    const visible = () => { if (!document.hidden) void refreshReadiness(true); };
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      document.removeEventListener("visibilitychange", visible);
+      readinessRequest.current?.abort();
+      readinessRequest.current = null;
+    };
+  }, [refreshReadiness]);
 
   const applyTeam = useCallback((roles: TeamRole[]) => {
     setTeam(roles);
@@ -156,24 +208,36 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
   }, [projectQuery, refreshRunIndex]);
 
   useEffect(() => {
-    if (!runId || runFinished) return;
     let cancelled = false;
     let hasState = false;
-    let finished = false;
     let timer: number;
+    let lastCheck = Date.now();
 
+    const controller = new AbortController();
     const poll = async () => {
+      if (!runId || runFinished) {
+        if (!document.hidden) await refreshReadiness();
+        if (!cancelled) timer = window.setTimeout(poll, IDLE_CHECK_MS);
+        return;
+      }
       try {
-        const response = await fetch(`/api/run/${runId}?${projectQuery}`, { cache: "no-store" });
+        const response = await fetch(`/api/run/${runId}?${projectQuery}`, { cache: "no-store", signal: controller.signal });
         if (response.status === 404 && !hasState && Date.now() - progress.current.at < STARTUP_GRACE_MS) return;
         if (!response.ok) throw new Error(`อ่านสถานะรอบงานไม่ได้ (HTTP ${response.status})`);
         const data = (await response.json()) as RunSnapshot;
-        if (cancelled || followedId.current !== runId) return;
+        if (cancelled || followedId.current !== runId || data.runId !== runId) return;
         hasState ||= !!data.state;
-        finished = data.state?.finished === true;
+        const finished = data.state?.finished === true;
 
-        const signature = `${data.state?.stages.length ?? -1}:${data.state ? activeOf(data.state).map((item) => item.name).join(",") : ""}`;
-        if (signature !== progress.current.signature) progress.current = { signature, at: Date.now() };
+        const signature = `${data.state?.stages.length ?? -1}:${data.state ? activeOf(data.state).map((item) => item.name).join(",") : ""}:${data.state?.awaitingApproval}:${finished}:${data.state?.error ?? ""}:${data.outputs?.length ?? 0}`;
+        if (signature !== progress.current.signature) {
+          progress.current = { signature, at: Date.now() };
+          void refreshReadiness(true);
+          lastCheck = Date.now();
+        } else if (!document.hidden && Date.now() - lastCheck >= IDLE_CHECK_MS) {
+          void refreshReadiness();
+          lastCheck = Date.now();
+        }
         setRun(data);
 
         let issue = data.state?.error ?? null;
@@ -189,16 +253,18 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
           setRunError(error instanceof Error ? error.message : String(error));
         }
       } finally {
-        if (!cancelled && !finished) timer = window.setTimeout(poll, RUN_POLL_MS);
+        if (!cancelled) timer = window.setTimeout(poll, RUN_POLL_MS);
       }
     };
 
-    void poll();
+    if (runId && !runFinished) void poll();
+    else timer = window.setTimeout(poll, IDLE_CHECK_MS);
     return () => {
       cancelled = true;
+      controller.abort();
       window.clearTimeout(timer);
     };
-  }, [projectQuery, refreshRunIndex, runId, runFinished]);
+  }, [projectQuery, refreshRunIndex, refreshReadiness, runId, runFinished]);
 
   function viewRun(id: string) {
     requestedRun.current = true;
@@ -212,7 +278,25 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
   }
 
   async function followRun() {
-    if (starting) return;
+    if (starting || startBlocker) return;
+    if (activeRun) {
+      setStarting(true);
+      try {
+        const response = await fetch(`/api/run/${encodeURIComponent(activeRun)}?${projectQuery}`, { cache: "no-store" });
+        const current = response.ok ? await response.json() as RunSnapshot : null;
+        if (current?.runId === activeRun && current.state?.finished === false && !current.state.error) {
+          viewRun(activeRun);
+        } else {
+          void refreshReadiness(true);
+          void refreshRunIndex();
+        }
+      } catch {
+        setStartError("ตรวจสอบรอบงานปัจจุบันไม่สำเร็จ");
+      } finally {
+        setStarting(false);
+      }
+      return;
+    }
     requestedRun.current = true;
     setStarting(true);
     setStartError(null);
@@ -308,6 +392,7 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
         throw new Error(data.error ?? `ส่งการตัดสินใจไม่สำเร็จ (HTTP ${response.status})`);
       }
       if (followedId.current === runId) progress.current = { signature: "", at: Date.now() };
+      void refreshReadiness(true);
     } catch (error) {
       if (followedId.current === runId) setDecisionError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -318,20 +403,27 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
   const activeStages = runState ? activeOf(runState) : [];
   const recordedStages = runState?.stages ?? [];
   const reportedRoles = new Set([...recordedStages, ...activeStages].map((stage) => stage.role));
+  const availableReadiness = readinessError ? null : readiness;
+  const activeRun = readiness?.activeRun ?? (readinessError || checking
+    ? runIndex?.runs.find(entry => entry.status === "Running" || entry.status === "Waiting for approval")?.runId
+    : undefined);
+  const startBlocker = activeRun ? "" : followRunBlocker(readiness, workflowDirty, checking || !team,
+    !!readinessError || !!teamError);
   const officeAgents = (team ?? []).map((member) => {
     const agent = toAgent(member);
+    const info = availableReadiness?.agentReadiness[member.key];
     return {
       ...(runState ? applyRun(agent, runState) : agent),
       model: member.model,
-      enabled: member.enabled,
+      enabled: info?.enabled ?? member.enabled,
       reported: reportedRoles.has(member.role),
+      readiness: info,
+      hint: info?.details || (readinessError ? "Readiness validation failed" : "Checking readiness"),
     };
   });
   const usage = run?.usage;
   const enabledAgents = officeAgents.filter((agent) => agent.enabled);
-  const teamStatus = officeAgents.filter((agent) => agent.enabled || !!usage?.perAgent[agent.id]);
-  const caseOnly = team?.some((member) => member.key === "tester" && member.enabled) &&
-    !team.some((member) => member.enabled && ["backend", "frontend"].includes(member.key));
+  const teamStatus = enabledAgents;
   const feed = runState ? runActivities(runState) : [];
   const steps = runState ? liveWorkflow(runState) : [];
   const workingCount = new Set(activeStages.map((stage) => stage.role)).size;
@@ -375,7 +467,9 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
                         <span className="agent-model"> · {agent.model}</span>
                       </div>
                     </div>
-                    <span className={`status ${agent.status}`}>{agent.reported ? STATUS_LABEL[agent.status] : "IDLE"}</span>
+                    <span className={`status ${agent.status}`} title={agent.hint}>
+                      {agent.reported ? STATUS_LABEL[agent.status] : agent.readiness?.readinessStatus ?? "—"}
+                    </span>
                     <div className="agent-usage">
                       <strong>{total?.toLocaleString() ?? "—"} tokens</strong>
                       {stats ? (
@@ -465,22 +559,28 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
               </div>
             </header>
             <div role="tabpanel" hidden={!workflow}>
-              <WorkflowCanvas projectId={project.id} team={team ?? []} state={runState} visible={workflow} onDirty={setWorkflowDirty} />
+              <WorkflowCanvas projectId={project.id} team={(team ?? []).map(member => ({
+                ...member, enabled: availableReadiness?.agentReadiness[member.key]?.enabled ?? member.enabled,
+              }))} state={runState} visible={workflow}
+                readiness={availableReadiness} onDirty={dirty => {
+                  setWorkflowDirty(dirty);
+                  if (!dirty) void refreshReadiness(true);
+                }} />
             </div>
             {!workflow && officeAgents.length > 0 && (
               <div className="office-floor">
-                {officeAgents.map((agent) => {
+                {enabledAgents.map((agent) => {
                   const disabled = !agent.enabled && agent.status !== "working";
                   const appearance = disabled ? "skipped" : agent.status;
                   const color = disabled ? "#8295a9" : agent.color;
                   const label = disabled ? "Disabled" : agent.reported ? STATUS_LABEL[agent.status]
-                    : agent.role === "Tester" && caseOnly ? "Test Case เท่านั้น" : "IDLE";
+                    : agent.readiness?.readinessStatus ?? "—";
                   return (
                     <article
                       className={`desk ${appearance}`}
                       key={agent.id}
                       style={{ "--agent-color": color } as CSSProperties}
-                      title={disabled ? `${agent.name} (Disabled)` : agent.task || agent.name}
+                      title={[agent.task || agent.name, agent.hint].join("\n")}
                     >
                       <div className="desk-head">
                         <span className="dot" style={{ background: agent.status === "working" ? "#4ade80" : color }} />
@@ -509,11 +609,12 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
                 type="button"
                 className={following ? undefined : "primary"}
                 onClick={following ? stopFollowing : () => void followRun()}
-                disabled={starting || (!following && workflowDirty)}
+                title={following ? "Stop Following" : startBlocker || (activeRun ? "Follow Run" : undefined)}
+                disabled={starting || (!following && !!startBlocker)}
               >
-                {following ? "Stop Following" : starting ? "Starting..." : runFinished ? "Start New Run" : "Follow Run"}
+                {following ? "Stop Following" : starting ? "Starting..." : runFinished && !activeRun ? "Start New Run" : "Follow Run"}
               </button>
-              {workflowDirty && <span>บันทึก Workflow ก่อนเริ่มรอบใหม่</span>}
+              {!following && startBlocker && <span title={startBlocker}>{readinessError || startBlocker.split("\n")[0]}</span>}
               {awaiting && (
                 <>
                   <button type="button" className="approve" onClick={() => void decide("approve")} disabled={deciding || !run?.baOutput}>✓ Approve</button>
@@ -527,6 +628,8 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
               <p className="office-note">Follow Run จะเริ่มรอบจาก requirement.md หรือติดตามรอบของโปรเจกต์นี้ที่กำลังทำงานอยู่</p>
             )}
             {startError && <p className="run-error" role="alert">{startError}</p>}
+            {readinessError && (following || activeRun) &&
+              <p className="run-error" role="alert">ตรวจสอบความพร้อมไม่สำเร็จ</p>}
             {runError && <p className="run-error" role="alert">{runError}</p>}
             {decisionError && <p className="run-error" role="alert">{decisionError}</p>}
           </section>
@@ -599,12 +702,14 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
             onSaved={(saved) => {
               requirementRequest.current += 1;
               setRequirement(saved);
+              void refreshReadiness(true);
               setRequirementError(null);
             }}
           />
           <RequirementHistory projectId={project.id} requirement={requirement} />
           <ProjectOverviewPanel
             project={project}
+            onSaved={onProjectSaved}
             requirement={requirement}
             baDocument={runIndex?.projectBaDocument}
             agentFolders={runIndex?.projectAgentFolders}
@@ -613,7 +718,10 @@ export function AgentOffice({ project, openTeamConfig = false }: { project: Proj
       </div>
 
       {teamModal && (
-        <TeamConfigModal projectId={project.id} onClose={() => setTeamModal(false)} onSaved={applyTeam} />
+        <TeamConfigModal projectId={project.id} onClose={() => setTeamModal(false)} onSaved={roles => {
+          applyTeam(roles);
+          void refreshReadiness(true);
+        }} />
       )}
     </div>
   );

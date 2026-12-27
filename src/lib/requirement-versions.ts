@@ -1,4 +1,6 @@
 import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { validApprovedRequirements } from "@/data/execution-policy";
 import path from "node:path";
 import { REQUIREMENT_RUN_SNAPSHOT, type ProjectInfo, type RequirementInfo, type RequirementRunSnapshot } from "@/data/projects";
 import { getDb } from "./db";
@@ -19,30 +21,43 @@ export function withRequirementLock<T>(projectId: string, work: () => Promise<T>
   });
 }
 
-export async function findBaBaseline(project: ProjectInfo, runs?: Awaited<ReturnType<typeof listRuns>>) {
+export async function findBaBaseline(project: ProjectInfo, runs?: Awaited<ReturnType<typeof listRuns>>,
+  readText = (file: string) => readFile(file, "utf8")) {
   for (const run of runs ?? await listRuns(project)) {
     if (!run.state?.finished || run.state.error || run.state.result?.passed === false || !hasCompletedBa(run.state)) continue;
     try {
       const office = path.join(runDir(run.runId), ".agent-office");
-      const context = JSON.parse(await readFile(path.join(office, "context", "ba-ba.json"), "utf8"));
+      const context = JSON.parse(await readText(path.join(office, "context", "ba-ba.json")));
       const content = context?.inputs?.currentRequirement;
       if (typeof content !== "string" || !content.trim()) continue;
       const markdown = await findBaOutput(run.runId, BA_REQUIREMENTS_MARKDOWN);
       const json = await findBaOutput(run.runId, BA_REQUIREMENTS_JSON);
       const source = json ?? markdown;
       if (!source) continue;
-      const text = await readFile(source, "utf8");
+      const text = await readText(source);
       const report = json ? renderRequirementsMarkdown(text) : text;
       if (!report?.trim()) continue;
-      const snapshot = await readFile(path.join(office, REQUIREMENT_RUN_SNAPSHOT), "utf8")
+      const snapshot = await readText(path.join(office, REQUIREMENT_RUN_SNAPSHOT))
         .then((raw) => JSON.parse(raw) as RequirementRunSnapshot)
         .catch(() => null);
       const artifacts: Record<string, string> = {};
       if (json) artifacts["requirements.json"] = text;
-      const previous = await readFile(path.join(office, "handoffs", "ba-ba.json"), "utf8")
+      const previous = await readText(path.join(office, "handoffs", "ba-ba.json"))
         .then(raw => JSON.parse(raw) as Handoff).catch(() => null);
-      const baHandoff = json && previous?.status === "completed" && previous.runId === run.runId &&
-        previous.artifacts?.[0]?.content === text && context.model === SOL_MODEL &&
+      const meta = await readText(path.join(office, "requirement-meta.json"))
+        .then(raw => JSON.parse(raw)).catch(() => null);
+      const decision = await readText(path.join(office, "approval.json"))
+        .then(raw => JSON.parse(raw)?.decision).catch(error => error.code === "ENOENT" ? undefined : "invalid");
+      const matches = json && snapshot?.projectId === project.id && snapshot.content === content &&
+        Number.isSafeInteger(snapshot.version) && snapshot.version > 0 &&
+        meta?.requirementVersion === snapshot.version + ".0.0" &&
+        meta.requirementHash === createHash("sha256").update(JSON.stringify(content)).digest("hex") &&
+        previous?.status === "completed" && previous.runId === run.runId && previous.projectId === project.id &&
+        previous.agent === "ba" && previous.taskId === "ba-ba" && previous.requirementVersion === meta.requirementVersion &&
+        Array.isArray(previous.artifacts) &&
+        previous.artifacts.some(item => typeof item?.path === "string" &&
+          path.basename(item.path) === "requirements.json" && item.content === text);
+      const baHandoff = matches && context.model === SOL_MODEL &&
         !snapshot?.workflow?.disabled.some(id => id === "analysis" || id === "criteria")
         ? previous : undefined;
       for (const [stage, names] of [
@@ -53,9 +68,11 @@ export async function findBaBaseline(project: ProjectInfo, runs?: Awaited<Return
         ["test-plan-tester", ["test-plan.json"]],
         ["test-cases-tester", ["test-cases.json"]],
       ] as const) {
-        const handoff = await readFile(path.join(office, "handoffs", stage + ".json"), "utf8")
+        const handoff = await readText(path.join(office, "handoffs", stage + ".json"))
           .then((raw) => JSON.parse(raw)).catch(() => null);
-        if (handoff?.status !== "completed" || !Array.isArray(handoff.artifacts)) continue;
+        if (handoff?.status !== "completed" || !Array.isArray(handoff.artifacts) ||
+            handoff.projectId !== project.id || handoff.runId !== run.runId || handoff.taskId !== stage ||
+            handoff.requirementVersion !== snapshot?.version + ".0.0") continue;
         for (const item of handoff.artifacts) {
           if (typeof item?.path !== "string") continue;
           const name = path.basename(item.path);
@@ -64,7 +81,7 @@ export async function findBaBaseline(project: ProjectInfo, runs?: Awaited<Return
       }
       for (const task of QA_TASKS) {
         if (task.taskCategory !== "planning" || !run.state.stages.some(stage => stage.name === task.id && stage.status === "completed")) continue;
-        const handoff = await readFile(path.join(office, "handoffs", task.id + ".json"), "utf8")
+        const handoff = await readText(path.join(office, "handoffs", task.id + ".json"))
           .then(raw => JSON.parse(raw)).catch(() => null);
         const output = handoff?.artifacts?.[0];
         if (handoff?.status !== "completed" || typeof output?.content !== "string") continue;
@@ -79,6 +96,10 @@ export async function findBaBaseline(project: ProjectInfo, runs?: Awaited<Return
         report,
         artifacts,
         baHandoff,
+        approved: !!matches && validApprovedRequirements(text) && !run.state.awaitingApproval &&
+          !runs?.some(other => other.updatedAt > run.updatedAt && other.state?.awaitingApproval) &&
+          (decision === undefined || decision === "approve") &&
+          run.state.stages.some(stage => stage.name === "01-approval" && stage.status === "completed"),
         savedAt: run.updatedAt,
         version: snapshot?.content === content && Number.isSafeInteger(snapshot.version) ? snapshot.version : undefined,
       };

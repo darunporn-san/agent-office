@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { QA_TASKS, qaById, defaultQaTasks, qaInScope } from "../../src/data/qa.ts";
 import { defaultWorkflow, migrateWorkflow, validWorkflow, taskWarnings, TASKS } from "../../src/data/workflow.ts";
 import { ROLE_KEYS } from "../../orchestrator/types.ts";
-import { aggregateQa, qaInputs, qaPath, storeQaArtifact } from "../../orchestrator/qa-tasks.ts";
+import { aggregateQa, qaInputs, qaPath, resolveQaData, storeQaArtifact } from "../../orchestrator/qa-tasks.ts";
 import type { AgentRunRequest, AgentRunResult, Handoff } from "../../orchestrator/types.ts";
 
 test("registry has 20 unique tasks, mode defaults and legacy switches", () => {
@@ -140,7 +140,7 @@ test("test report inputs omit redundant execution metadata but preserve result e
 function handoff(req: AgentRunRequest, data: Record<string, unknown>): Handoff {
   const task = qaById.get(req.taskId)!;
   return {
-    projectId: "agent-office", runId: req.runId, taskId: req.taskId, requirementId: "qa", requirementVersion: "1.0.0",
+    projectId: "demo", runId: req.runId, taskId: req.taskId, requirementId: "qa", requirementVersion: "1.0.0",
     agent: "tester", status: "completed", summary: "QA", changedFiles: [], blockers: [], openQuestions: [],
     acceptanceCriteria: [], nextActions: [], artifacts: [{
       name: task.outputArtifacts[0], path: qaPath(req.runId, task, req.attempt),
@@ -148,6 +148,85 @@ function handoff(req: AgentRunRequest, data: Record<string, unknown>): Handoff {
     }],
   };
 }
+
+test("shared resolver validates producer, project, revision, build and QA artifact version", () => {
+  const identity = { projectId: "demo", runId: "qa-run", requirementVersion: "2.0.0" };
+  const settings = { mode: "full-stack" as const, projectType: "existing" as const, targetBuild: "b2" };
+  const review: Handoff = {
+    ...identity, taskId: "review-reviewer", agent: "reviewer", requirementId: "req",
+    status: "completed", summary: "", changedFiles: [], blockers: [], openQuestions: [],
+    acceptanceCriteria: [], nextActions: [], artifacts: [{
+      name: "review-report.json", path: "review-report.json", mediaType: "application/json",
+      content: JSON.stringify({ testableBuild: true, integratedBuild: true, targetBuild: "b2" }),
+    }],
+  };
+  const resolve = (source: Handoff) => resolveQaData(settings, { source }, {}, true, identity).data;
+  assert.ok(resolve(review)["testable-build"]);
+  assert.ok(resolve(review)["integrated-build"]);
+  const other: Handoff = { ...review, agent: "backend", taskId: "backend-backend",
+    artifacts: [{ ...review.artifacts[0], path: "backend-result.json",
+      content: JSON.stringify({ targetBuild: "b1", testableBuild: true, apiReady: true }) }] };
+  const mixed = resolveQaData(undefined, { review, other }, {}, true, identity);
+  assert.equal(mixed.buildEvidence, "AMBIGUOUS");
+  assert.equal(mixed.data["target-build"], undefined);
+  assert.equal(mixed.data["testable-build"], undefined);
+  const targeted = resolveQaData(settings, { review, other }, {}, true, identity);
+  assert.equal(targeted.buildEvidence, "VERIFIED");
+  assert.equal(targeted.data["api-ready"], undefined);
+  const configured = resolveQaData({ ...settings, environment: "test", targetUrl: "https://example.test" }, {}, {}, true, identity);
+  assert.equal(configured.buildEvidence, "CONFIGURED");
+  assert.equal(resolveQaData(undefined, {}, {}, true, identity).buildEvidence, "MISSING");
+  for (const update of [{ projectId: "other" }, { requirementVersion: "1.0.0" }, { agent: "frontend" as const }]) {
+    assert.equal(resolve({ ...review, ...update })["testable-build"], undefined);
+  }
+  for (const content of ["{}", '{"testableBuild":false}', '{"testableBuild":true,"targetBuild":"old"}']) {
+    assert.equal(resolve({ ...review, artifacts: [{ ...review.artifacts[0], content }] })["testable-build"], undefined);
+  }
+  const qa = { ...review, agent: "tester" as const, taskId: "api-test-cases" };
+  const payload = { ...identity, attempt: 1, taskId: qa.taskId, category: "planning", status: "completed",
+    targetBuild: "b2", environment: "test", testScope: "API", sourceArtifactVersions: {},
+    data: { cases: ["login"] }, evidenceReferences: [], artifactVersion: 1 };
+  const cases = (version: number) => resolve({ ...qa, artifacts: [{
+    name: "api-test-cases.json", path: "api-test-cases.json", mediaType: "application/json",
+    content: JSON.stringify({ ...payload, artifactVersion: version }),
+  }] });
+  assert.ok(cases(1)["test-cases"]);
+  assert.equal(cases(2)["test-cases"], undefined);
+  const regression = qaInputs(qaById.get("regression")!, settings, {}, { "regression-scope": "login" }, true, {}, identity);
+  assert.equal(regression.inputs["target-build"], "b2");
+  assert.deepEqual(regression.missing, []);
+});
+
+test("QA reports preserve FAIL evidence and never combine distinct builds or environments", () => {
+  const identity = { projectId: "p", runId: "r", requirementVersion: "2.0.0" };
+  const result = (taskId: string, targetBuild: string, environment: string, status: string): Handoff => {
+    const task = qaById.get(taskId)!;
+    const file = task.outputArtifacts[0];
+    return {
+      ...identity, taskId, requirementId: "req", agent: "tester", summary: "",
+      status: status === "FAIL" ? "changes_required" : status === "SKIPPED" ? "skipped" : "completed",
+      blockers: [], openQuestions: [], nextActions: [], changedFiles: [], acceptanceCriteria: [],
+      artifacts: [{ name: file, path: file, mediaType: "application/json", content: JSON.stringify({
+        ...identity, taskId, targetBuild, environment, status, testScope: task.taskName, category: task.taskCategory,
+        attempt: 1, artifactVersion: 1, sourceArtifactVersions: {}, evidenceReferences: ["log"], data: { cases: ["login"] },
+      }) }],
+    };
+  };
+  const api = result("api-test", "v1", "test", "FAIL");
+  const ui = result("ui-test", "v1", "test", "PASS");
+  const resolve = (other: Handoff, targetBuild?: string) => resolveQaData(
+    { mode: "full-stack", projectType: "existing", targetBuild }, { api, other }, {}, true, identity);
+  assert.equal(JSON.parse(resolve(ui).data["execution-results"])["api-test"].status, "FAIL");
+  const old = result("ui-test", "v0", "test", "PASS");
+  assert.equal(resolve(old).data["execution-results"], undefined);
+  assert.deepEqual(Object.keys(resolve(old, "v1").results), ["api-test"]);
+  assert.equal(resolve(result("ui-test", "v1", "other", "PASS")).buildEvidence, "AMBIGUOUS");
+  assert.deepEqual(Object.keys(resolve(result("ui-test", "v1", "test", "SKIPPED")).results), ["api-test"]);
+  assert.deepEqual(Object.keys(resolve({ ...ui, runId: "" }).results), ["api-test"]);
+  assert.deepEqual(Object.keys(resolve({ ...ui, projectId: "" }).results), ["api-test"]);
+  assert.deepEqual(Object.keys(resolve({ ...ui, requirementVersion: "" }).results), ["api-test"]);
+  assert.deepEqual(Object.keys(resolve(result("ui-test", "", "test", "PASS")).results), ["api-test"]);
+});
 
 test("QA-only dispatch runs independent planning tasks concurrently with isolated paths", async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), "qa-only-"));
@@ -160,7 +239,8 @@ test("QA-only dispatch runs independent planning tasks concurrently with isolate
   const requirementSnapshotPath = path.join(root, "snapshot.json");
   const workflow = defaultWorkflow({ mode: "qa-only", projectType: "existing", requirementVersion: 1,
     targetBuild: "build-1", environment: "test", targetUrl: "http://localhost:9000",
-    approved: { "openapi.yaml": "api", "acceptance-criteria": "AC-01", "api-ready": "ready" } });
+    approved: { "openapi.yaml": "openapi: 3.0.0\npaths:\n  /login: {}", "acceptance-criteria": "AC-01",
+      "api-ready": '{"apiReady":true,"targetBuild":"build-1"}' } });
   const enabled = ["api-test-cases", "functional-test-cases", "api-test", "test-report"];
   workflow.disabled = QA_TASKS.filter(task => !enabled.includes(task.id)).map(task => task.id);
   await writeFile(requirementPath, content);

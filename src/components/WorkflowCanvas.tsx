@@ -4,8 +4,9 @@ import { useEffect, useRef, useState, type PointerEvent } from "react";
 import type { TeamRole } from "@/data/projects";
 import type { RunState } from "@/data/run";
 import { activeOf } from "@/data/run";
+import { taskDetails, type ReadinessResponse } from "@/data/readiness-response";
 import {
-  autoLayout, defaultWorkflow, HEIGHT, TASKS, taskById, taskWarnings, WIDTH, WORLD,
+  autoLayout, defaultWorkflow, HEIGHT, TASKS, taskById, WIDTH, WORLD,
   type Point, type Task, type WorkflowConfig,
 } from "@/data/workflow";
 import "./workflow.css";
@@ -77,7 +78,8 @@ function visibleBounds(ids: string[], positions: Record<string, Point>) {
 }
 type Drag = { id?: string; origin: Point; start: Point; moved: boolean };
 
-export function WorkflowCanvas({ projectId, team, state, visible, onDirty }: {
+export function WorkflowCanvas({ projectId, team, state, visible, onDirty, readiness }: {
+  readiness: ReadinessResponse | null;
   projectId: string;
   team: TeamRole[];
   state?: RunState | null;
@@ -85,9 +87,7 @@ export function WorkflowCanvas({ projectId, team, state, visible, onDirty }: {
   onDirty: (dirty: boolean) => void;
 }) {
   const [config, setConfig] = useState<WorkflowConfig | null>(null);
-  const [inputs, setInputs] = useState<string[]>([]);
   const [version, setVersion] = useState<number>();
-  const [running, setRunning] = useState<string[]>([]);
   const [approvedText, setApprovedText] = useState("");
   const [inputError, setInputError] = useState(false);
   const [selected, select] = useState<string>();
@@ -101,22 +101,23 @@ export function WorkflowCanvas({ projectId, team, state, visible, onDirty }: {
   const viewport = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
   const url = "/api/projects/" + encodeURIComponent(projectId) + "/workflow";
+  const savedVersion = readiness?.configVersion;
 
   useEffect(() => {
+    if (dirty || (config && (savedVersion === undefined || config.configVersion >= savedVersion))) return;
     const controller = new AbortController();
     fetch(url, { signal: controller.signal, cache: "no-store" }).then(async (response) => {
       if (!response.ok) throw Error();
       const data = await response.json();
+      if (controller.signal.aborted) return;
       setConfig(data.config);
       setApprovedText(JSON.stringify(data.config.qa?.approved ?? {}, null, 2));
-      setInputs(data.inputs);
       setVersion(data.version);
-      setRunning(data.active ?? []);
     }).catch(() => {
       if (!controller.signal.aborted) setMessage("โหลด Workflow ไม่สำเร็จ");
     });
     return () => controller.abort();
-  }, [url]);
+  }, [url, savedVersion, dirty, config?.configVersion]);
 
   useEffect(() => {
     const box = viewport.current;
@@ -138,18 +139,22 @@ export function WorkflowCanvas({ projectId, team, state, visible, onDirty }: {
   const agents = new Map(team.map((member) => [member.key, member]));
   const enabled = new Set(team.filter((member) => member.enabled).map((member) => member.key));
   const available = team.filter((member) => member.enabled);
-  const warnings = taskWarnings(config, new Set(available.map(member => member.key)), inputs);
+  const tasks = !dirty && readiness?.configVersion === config.configVersion ? readiness.taskReadiness : undefined;
+  const details = (id: string) => {
+    const task = tasks?.[id];
+    if (!task) return "Readiness unavailable";
+    const unit = readiness?.executionUnits.find(item => item.taskIds.includes(id));
+    return [taskDetails(task), ...(unit?.dispatchReasons ?? []).map(reason => reason.message)].join("\n");
+  };
+  const warnings = new Map<string, string>();
+  for (const task of Object.values(tasks ?? {})) {
+    if (task.readinessStatus === "BLOCKED") warnings.set(task.taskId, task.blockingReasons[0]?.message ?? "Blocked");
+  }
   const development = available.some((member) => ["backend", "frontend"].includes(member.key));
   const inScope = (id: string) => {
     const node = taskById.get(id)!;
     const agent = available.find((member) => member.key === node.agentId);
     return !!agent && (node.agentId !== "tester" || qaInScope(id, true, development, config.qa));
-  };
-  const qaScopeBlocked = (id: string) => {
-    const node = taskById.get(id)!;
-    const task = qaById.get(id);
-    if (node.agentId !== "tester" || (task?.taskCategory === "planning" && id !== "automation-test-prep")) return false;
-    return !qaInScope(id, true, development, config.qa);
   };
   const active = state ? activeOf(state) : [];
   const execution = (id: string) => {
@@ -157,10 +162,10 @@ export function WorkflowCanvas({ projectId, team, state, visible, onDirty }: {
     if (state?.workflow?.disabled.includes(id)) return "skipped";
     const stage = qaById.has(id) ? id : stageNames[node.stage];
     const matches = (name: string) => name === stage || name.startsWith(stage + "-retry-");
-    if (active.some((item) => matches(item.name)) || (!state?.finished && running.includes(id))) return "running";
+    if (active.some((item) => matches(item.name)) || tasks?.[id]?.executionStatus === "RUNNING") return "running";
     const record = state?.stages.findLast((item) => matches(item.name));
     if (record?.status === "failed") return record.summary.startsWith("Missing dependencies:") ? "blocked" : "failed";
-    if (record?.status === "completed") return "done";
+    if (record?.status === "completed") return tasks?.[id]?.completionEvidence === "VERIFIED" ? "done" : "unverified";
     return "idle";
   };
   const status = (id: string) => {
@@ -169,15 +174,16 @@ export function WorkflowCanvas({ projectId, team, state, visible, onDirty }: {
     const result = execution(id);
     if (result === "running" || result === "failed" || result === "blocked") return result;
     if (config.disabled.includes(id)) return "off";
-    if (qaScopeBlocked(id) || warnings.has(id)) return "blocked";
+    if (!inScope(id)) return "off";
     if (result === "done") return "done";
+    if (tasks?.[id]?.readinessStatus !== "READY") return "blocked";
     return "ready";
   };
   const count = TASKS.filter((node) => enabled.has(node.agentId) && !config.disabled.includes(node.id)).length;
-  const planned = TASKS.filter((node) => inScope(node.id) && !config.disabled.includes(node.id) && !warnings.has(node.id));
+  const planned = TASKS.filter((node) => inScope(node.id) && !config.disabled.includes(node.id));
   const visibleTasks = onlyEnabled
     ? TASKS.filter((node) => {
-      return inScope(node.id) && status(node.id) !== "blocked";
+      return inScope(node.id);
     })
     : TASKS;
   const visibleIds = new Set(visibleTasks.map((node) => node.id));
@@ -208,7 +214,7 @@ export function WorkflowCanvas({ projectId, team, state, visible, onDirty }: {
     setMessage("");
   };
   const toggle = (id: string) => {
-    if (saving || status(id) === "locked" || status(id) === "blocked" || execution(id) === "running") return;
+    if (saving || status(id) === "locked" || execution(id) === "running") return;
     change({ disabled: config.disabled.includes(id) ? config.disabled.filter((item) => item !== id) : [...config.disabled, id] });
   };
   function updateSettings(patch: Partial<QaSettings>) {
@@ -310,7 +316,7 @@ export function WorkflowCanvas({ projectId, team, state, visible, onDirty }: {
           <label>Target Build<input value={settings.targetBuild ?? ""} onChange={e => updateSettings({ targetBuild: e.target.value })} /></label>
           <label>Environment<input value={settings.environment ?? ""} onChange={e => updateSettings({ environment: e.target.value })} /></label>
           <label>Target URL<input type="url" value={settings.targetUrl ?? ""} onChange={e => updateSettings({ targetUrl: e.target.value })} /></label>
-          <label className="wf-approved">Approved inputs · Requirement v{version ?? "—"}
+          <label className="wf-approved">Approved inputs · Requirement v{readiness ? readiness.requirementVersion ?? "—" : version ?? "—"}
             <textarea rows={4} value={approvedText} onChange={event => {
               const text = event.target.value;
               setApprovedText(text);
@@ -319,7 +325,8 @@ export function WorkflowCanvas({ projectId, team, state, visible, onDirty }: {
                 if (!approved || Array.isArray(approved) || typeof approved !== "object" ||
                     Object.values(approved).some(value => typeof value !== "string")) throw Error();
                 setInputError(false);
-                updateSettings({ approved: Object.keys(approved).length ? approved : undefined, requirementVersion: version });
+                updateSettings({ approved: Object.keys(approved).length ? approved : undefined,
+                  requirementVersion: readiness ? readiness.requirementVersion ?? undefined : version });
               } catch {
                 setInputError(true);
                 setDirty(true);
@@ -359,8 +366,8 @@ export function WorkflowCanvas({ projectId, team, state, visible, onDirty }: {
             const mode = status(node.id);
             const deps = node.dependencies.map((id) => taskById.get(id)!.taskName).join(", ");
             return <button key={node.id} className={`wf-node ${mode}`} aria-pressed={selected === node.id}
-              disabled={mode === "locked" || mode === "blocked"} data-task={node.id}
-              title={`${agent?.role} · ${node.taskName}\nDependencies: ${deps || "—"}\nInputs: ${node.requiredArtifacts?.join(", ") || "—"}\nOutput: ${node.outputArtifacts.join(", ") || "—"}\n${state?.stages.findLast(item => item.name === node.id)?.summary ?? warnings.get(node.id) ?? ""}`}
+              disabled={mode === "locked"} data-task={node.id}
+              title={`${agent?.role} · ${node.taskName}\nDependencies: ${deps || "—"}\nInputs: ${node.requiredArtifacts?.join(", ") || "—"}\nOutput: ${node.outputArtifacts.join(", ") || "—"}\n${details(node.id)}`}
               style={{ left: viewPositions[node.id].x, top: viewPositions[node.id].y, width: WIDTH, height: HEIGHT,
                 color: agent?.color }}
               onPointerDown={(event) => start(event, node.id)} onClick={() => select(node.id)}
@@ -387,11 +394,13 @@ export function WorkflowCanvas({ projectId, team, state, visible, onDirty }: {
       <div className="wf-footer">
         <span>● Enabled · ○ Off · 🔒 Locked · ◉ Running · ✓ Done · ! Blocked · × Failed</span>
         <span>ดับเบิลคลิกเพื่อเปิด/ปิด · ลากพื้นหลังเพื่อเลื่อน · ลากงานเพื่อจัดตำแหน่ง</span>
-        {current && <strong>{current.taskName} · {config.disabled.includes(current.id) ? "Off" : "Enabled"} · รอบที่เลือก {execution(current.id)}
-          <button disabled={saving || execution(current.id) === "running" || status(current.id) === "locked" || status(current.id) === "blocked"} onClick={() => toggle(current.id)}>
+        {current && <strong title={details(current.id)}>
+          {current.taskName} · {config.disabled.includes(current.id) ? "Off" : tasks?.[current.id]?.readinessStatus ?? "—"} · รอบที่เลือก {execution(current.id)}
+          <button disabled={saving || execution(current.id) === "running" || status(current.id) === "locked"} onClick={() => toggle(current.id)}>
             {config.disabled.includes(current.id) ? "เปิด Task" : "ปิด Task"}
           </button></strong>}
-        {warnings.size > 0 && <span className="wf-warning">{warnings.size} งานรอ Dependency · {Array.from(warnings).map(([id, reason]) => taskById.get(id)?.taskName + " " + reason).join(" · ")}</span>}
+        {warnings.size > 0 && <span className="wf-warning" title={Array.from(warnings).map(([id, reason]) =>
+          taskById.get(id)?.taskName + " " + reason).join("\n")}>{warnings.size} งานรอ Dependency</span>}
         {message && <span role="status">{message}</span>}
       </div>
     </div>

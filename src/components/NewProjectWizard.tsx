@@ -45,7 +45,7 @@ export function NewProjectWizard({
   const [inspection, setInspection] = useState<PathInspection | null>(null);
   const [inspectError, setInspectError] = useState<string | null>(null);
   const [inspecting, setInspecting] = useState(false);
-  const [initGit, setInitGit] = useState(true);
+  const [initGit, setInitGit] = useState(false);
   const [browsing, setBrowsing] = useState(false);
   const [browseError, setBrowseError] = useState<string | null>(null);
   const [requirementText, setRequirementText] = useState("");
@@ -108,8 +108,7 @@ export function NewProjectWizard({
           const data = (await response.json()) as { inspection: PathInspection };
           setInspection(data.inspection);
           setInspectError(null);
-          if (data.inspection.isGit) setInitGit(false);
-          else setInitGit(true);
+          setInitGit(false);
         }
       } catch (err) {
         if (seq === inspectSeq.current) {
@@ -202,7 +201,7 @@ export function NewProjectWizard({
           name: name.trim(),
           description: description.trim(),
           path: folder.trim(),
-          initGit,
+          initGit: initGit && inspection?.gitAvailable === true && !inspection.isGit,
           requirement: hasRequirement ? { content: requirementText, replace: replaceExisting } : null,
         }),
       });

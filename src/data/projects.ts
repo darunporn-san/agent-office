@@ -58,6 +58,7 @@ export interface RequirementRunSnapshot {
   version: number;
   content: string;
   before?: {
+    approved?: boolean;
     version: number;
     content: string;
     report: string;

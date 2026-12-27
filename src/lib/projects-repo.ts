@@ -62,6 +62,17 @@ export function getProject(id: string): ProjectInfo | null {
   return row ? toProject(row) : null;
 }
 
+export function updateProjectSettings(id: string, name: string, git?: Pick<ProjectInfo, "isGit" | "branch">) {
+  const db = getDb();
+  if (git) {
+    db.prepare("UPDATE projects SET name = ?, is_git = ?, branch = ? WHERE id = ?")
+      .run(name, git.isGit ? 1 : 0, git.branch, id);
+  } else {
+    db.prepare("UPDATE projects SET name = ? WHERE id = ?").run(name, id);
+  }
+  return getProject(id);
+}
+
 export interface NewProject {
   name: string;
   description: string;

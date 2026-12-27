@@ -34,6 +34,7 @@ import { ROLE_LABELS } from "./types.ts";
 import { affectedRoles, parseObject } from "./role-context.ts";
 import { QA_TASKS, qaById, qaInScope, buildInputs } from "../src/data/qa.ts";
 import { aggregateQa, qaInputs, qaPath, storeQaArtifact, type Inputs, type QaTask } from "./qa-tasks.ts";
+import { approvalPolicy, approvedExternalArtifact, QA_PLANNING_LIMIT, stageBarrier } from "../src/data/execution-policy.ts";
 import { TASKS, taskWarnings, validWorkflow } from "../src/data/workflow.ts";
 
 export interface Logger {
@@ -196,14 +197,15 @@ async function loadReusableHandoff(
     ]);
     if (savedHash.trim() !== inputHash) return null;
     const handoff = JSON.parse(handoffRaw) as Handoff;
-    if (handoff.status !== "completed") return null;
+    if (handoff.status !== "completed" || handoff.taskId !== taskId ||
+        handoff.runId !== path.basename(runDir)) return null;
     for (const artifact of handoff.artifacts) {
       const target = path.resolve(runDir, artifact.path);
       assertInsideRunsRoot(target);
       if (!existsSync(target)) return null;
-      if (artifact.content === undefined) {
-        artifact.content = await readFile(target, "utf8");
-      }
+      const saved = await readFile(target, "utf8");
+      if (artifact.content !== undefined && artifact.content !== saved) return null;
+      artifact.content = saved;
     }
     return handoff;
   } catch {
@@ -258,8 +260,29 @@ export async function runWorkflow(
     (!workflow || stageTasks(stage).some((task) => !disabled.has(task.id)));
   const reusable = snapshot?.before?.content === requirement && snapshot?.version === snapshot?.before?.version
     ? previousArtifacts : undefined;
+  const revision = Number(requirementVersion.split(".")[0]);
+  const externalInputs: Record<string, string> = {};
+  if (!isRequested(STAGES[0])) {
+    for (const item of team.externalArtifacts.ba ?? []) {
+      const approval = item.approval;
+      if (item.name !== "requirements.json" || item.path !== ".agent-office/artifacts/requirements.json" ||
+          !approval) continue;
+      const file = await readFile(path.join(artifactsDir(runDir), item.name), "utf8").catch(() => undefined);
+      if (file && approvedExternalArtifact(approval, requirementVersion, requirementHash, hash(file), file)) {
+        externalInputs[item.name] = file;
+      }
+    }
+  }
+  const externalContent = externalInputs["requirements.json"] ?? reusable?.["requirements.json"];
+  const approved = () => approvalPolicy({
+    revision, baRequested: isRequested(STAGES[0]),
+    decision: stages.approval?.status === "completed" ? "approve" : stages.approval?.status === "blocked" ? "reject" : undefined,
+    external: externalContent && !isRequested(STAGES[0]) ? { content: externalContent, revision,
+      approved: !!externalInputs["requirements.json"] || snapshot?.before?.approved === true } : undefined,
+    qa: workflow?.qa,
+  });
   const warnings = workflow && taskWarnings(workflow, new Set(selected.map((stage) => stage.role)),
-    Object.keys(reusable ?? {}), new Set(selected.map((stage) => stage.id)));
+    Object.keys({ ...reusable, ...externalInputs }), new Set(selected.map((stage) => stage.id)));
 
   await mkdir(officeDir(runDir), { recursive: true });
   if (!existsSync(path.join(officeDir(runDir), "state.json"))) {
@@ -278,6 +301,10 @@ export async function runWorkflow(
   const dependenciesMet = (stage: StageDefinition): { ok: boolean; reason?: string } => {
     for (const dependency of stage.dependsOn) {
       const upstream = stageById.get(dependency)!;
+      if (dependency === "ba" && !isRequested(upstream)) {
+        if (!externalContent || !approved()) return { ok: false, reason: "Missing approved external artifact for this revision" };
+        continue;
+      }
       if (dependency === "review" && !isRequested(upstream)) continue;
       if (workflow && !isRequested(upstream) && stageTasks(stage).every((task) => !warnings?.has(task.id))) continue;
       if (!isRequested(upstream) && (dependency === "ux-ui" || dependency === "frontend" || dependency === "backend")) continue;
@@ -290,8 +317,8 @@ export async function runWorkflow(
           }
           continue;
         }
-        const external = team.externalArtifacts[upstream.role];
-        if (!external || external.length === 0) {
+        const external = upstream.role === "ba" && !!externalContent && approved();
+        if (!external) {
           return {
             ok: false,
             reason: `${dependency} ถูก skip และไม่มี external artifact รองรับ`,
@@ -299,7 +326,7 @@ export async function runWorkflow(
         }
         continue;
       }
-      if (record.status !== "completed") {
+      if (stageBarrier(isRequested(upstream), record.status, false)) {
         return { ok: false, reason: `${dependency} สถานะ ${record.status}` };
       }
     }
@@ -662,8 +689,8 @@ export async function runWorkflow(
   const runQa = async (task: QaTask) => {
     const id = task.id;
     const stage = { id, stateStage: id, role: "tester" as const, dependsOn: [] };
-    const { inputs, missing } = qaInputs(task, workflow?.qa, handoffs, reusable ?? {},
-      stages.approval?.status === "completed" || !isRequested(STAGES[0]), stages);
+    const { inputs, missing } = qaInputs(task, workflow?.qa, handoffs, { ...reusable, ...externalInputs },
+      approved(), stages, { projectId: snapshot?.projectId ?? "agent-office", runId: options.runId, requirementVersion, requirementHash });
     if (missing.length) {
       const summary = "Missing dependencies: " + missing.join(", ");
       stages[id] = { taskId: id, status: "blocked", summary };
@@ -684,7 +711,7 @@ export async function runWorkflow(
     if (task.taskCategory === "completion") waits.push(...qaRuns.values());
     const promise = Promise.all(waits).then(async () => {
       if (task.taskCategory === "planning") {
-        while (queue.length >= 3) await Promise.race(queue);
+        while (queue.length >= QA_PLANNING_LIMIT) await Promise.race(queue);
         const current = runQa(task);
         queue.push(current);
         try { await current; } finally { queue.splice(queue.indexOf(current), 1); }

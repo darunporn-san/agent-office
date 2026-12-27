@@ -39,7 +39,8 @@ export function ProjectWorkspace({ id }: { id: string }) {
   }, [id]);
 
   if (result.state === "ready" && result.project.id === id) {
-    return <AgentOffice key={id} project={result.project} openTeamConfig={setupTeam} />;
+    return <AgentOffice key={id} project={result.project} openTeamConfig={setupTeam}
+      onProjectSaved={project => setResult({ state: "ready", project })} />;
   }
 
   return (
