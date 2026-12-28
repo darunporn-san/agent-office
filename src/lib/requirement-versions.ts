@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { validApprovedRequirements } from "@/data/execution-policy";
+import { approvalDecisionOf, validApprovedRequirements } from "@/data/execution-policy";
 import path from "node:path";
 import { REQUIREMENT_RUN_SNAPSHOT, type ProjectInfo, type RequirementInfo, type RequirementRunSnapshot } from "@/data/projects";
 import { getDb } from "./db";
@@ -8,6 +8,7 @@ import { findBaOutput, hasCompletedBa, listRuns } from "./project-runs";
 import { BA_REQUIREMENTS_JSON, BA_REQUIREMENTS_MARKDOWN, renderRequirementsMarkdown } from "./requirements-markdown";
 import { runDir } from "./runner";
 import { QA_TASKS } from "@/data/qa";
+import { validQaArtifact } from "../../orchestrator/qa-tasks";
 import { SOL_MODEL } from "@/config/agents";
 import type { Handoff } from "../../orchestrator/types";
 
@@ -22,7 +23,7 @@ export function withRequirementLock<T>(projectId: string, work: () => Promise<T>
 }
 
 export async function findBaBaseline(project: ProjectInfo, runs?: Awaited<ReturnType<typeof listRuns>>,
-  readText = (file: string) => readFile(file, "utf8")) {
+  readText = (file: string) => readFile(file, "utf8"), targetBuild?: string) {
   for (const run of runs ?? await listRuns(project)) {
     if (!run.state?.finished || run.state.error || run.state.result?.passed === false || !hasCompletedBa(run.state)) continue;
     try {
@@ -47,7 +48,7 @@ export async function findBaBaseline(project: ProjectInfo, runs?: Awaited<Return
       const meta = await readText(path.join(office, "requirement-meta.json"))
         .then(raw => JSON.parse(raw)).catch(() => null);
       const decision = await readText(path.join(office, "approval.json"))
-        .then(raw => JSON.parse(raw)?.decision).catch(error => error.code === "ENOENT" ? undefined : "invalid");
+        .then(raw => approvalDecisionOf(JSON.parse(raw))).catch(error => error.code === "ENOENT" ? undefined : "invalid");
       const matches = json && snapshot?.projectId === project.id && snapshot.content === content &&
         Number.isSafeInteger(snapshot.version) && snapshot.version > 0 &&
         meta?.requirementVersion === snapshot.version + ".0.0" &&
@@ -86,8 +87,11 @@ export async function findBaBaseline(project: ProjectInfo, runs?: Awaited<Return
         const output = handoff?.artifacts?.[0];
         if (handoff?.status !== "completed" || typeof output?.content !== "string") continue;
         const payload = JSON.parse(output.content);
+        // Planning output is bound to the build it was produced for. Reuse needs the same
+        // validity check the worker applies, against the configured target build.
         if (payload.projectId === project.id && payload.runId === run.runId && payload.taskId === task.id &&
-            payload.requirementVersion === `${snapshot?.version}.0.0` && payload.artifactVersion === 1) {
+            payload.requirementVersion === `${snapshot?.version}.0.0` && payload.artifactVersion === 1 &&
+            (!targetBuild || validQaArtifact(task.id, output.content, `${snapshot?.version}.0.0`, targetBuild))) {
           artifacts[task.outputArtifacts[0]] = JSON.stringify(payload.data);
         }
       }

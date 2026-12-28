@@ -17,7 +17,7 @@ export async function GET(_request: Request, context: Context) {
   const { id } = await context.params;
   const project = getProject(id);
   if (!project) return NextResponse.json({ error: "Project not found" }, { status: 404 });
-  const baseline = await findBaBaseline(project);
+  const baseline = await findBaBaseline(project, undefined, undefined, getWorkflow(id).qa?.targetBuild);
   const current = await readRequirement(project.path).catch(() => null);
   const inputs = baseline && current?.preview === baseline.content ? Object.keys(baseline.artifacts) : [];
   const version = current?.exists ? (await versionedRequirement(project, current, baseline)).version : undefined;

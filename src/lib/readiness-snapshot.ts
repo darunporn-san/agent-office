@@ -4,16 +4,18 @@ import path from "node:path";
 import { ROLE_KEYS, ROLE_LABELS, type Handoff } from "../../orchestrator/types";
 import { workflowStagesFor } from "../../orchestrator/workflow-engine";
 import { resolveQaData } from "../../orchestrator/qa-tasks";
-import { approvalPolicy } from "@/data/execution-policy";
+import { approvalDecisionOf, approvalPolicy } from "@/data/execution-policy";
 import { parseObject } from "../../orchestrator/role-context";
 import { dependencyRegistry } from "@/data/dependency-registry";
+import { unitEvidenceName, unitEvidenceProblem, type UnitScope } from "@/data/unit-evidence";
+import { unitSourceHash } from "../../orchestrator/unit-test-runner";
 import { evaluateReadiness, type ReadinessSnapshot, type ArtifactEvidence } from "@/data/readiness";
 import { taskDetails, type ReadinessResponse, type TaskReadiness } from "@/data/readiness-response";
 import { REQUIREMENT_RUN_SNAPSHOT, type ProjectInfo, type RequirementRunSnapshot } from "@/data/projects";
 import { activeOf } from "@/data/run";
 import { qaById } from "@/data/qa";
 import { taskWarnings, type WorkflowConfig } from "@/data/workflow";
-import { getProject, getTeamConfig } from "./projects-repo";
+import { getProject, getTeamConfig, hasValidTeamConfig } from "./projects-repo";
 import { getWorkflow } from "./project-workflow";
 import { listRuns } from "./project-runs";
 import { findBaBaseline, getRequirementVersion, versionedRequirement, withRequirementLock } from "./requirement-versions";
@@ -68,8 +70,8 @@ async function runEvidence(project: ProjectInfo, run: Run, snapshot: ReadinessSn
   const approvedStage = state.stages.some(item => item.name === "01-approval" && item.status === "completed");
   if (current) {
     snapshot.approvalDecision = !validMeta || (!approval && await observe(approvalFile(run.runId)) !== undefined)
-      ? "invalid" : approval ? approval.decision === "approve" || approval.decision === "reject"
-      ? approval.decision : "invalid" : state.awaitingApproval ? "pending" : approvedStage ? "approve" : undefined;
+      ? "invalid" : approval ? approvalDecisionOf(approval) === "approve" || approvalDecisionOf(approval) === "reject"
+      ? approvalDecisionOf(approval) : "invalid" : state.awaitingApproval ? "pending" : approvedStage ? "approve" : undefined;
   }
   const execution = snapshot.execution!;
   const artifacts = snapshot.artifacts!;
@@ -123,9 +125,23 @@ async function runEvidence(project: ProjectInfo, run: Run, snapshot: ReadinessSn
       if (file === task.agentId + "-result.json" || file === "review-report.json") {
         if (typeof result?.targetBuild === "string") evidence.targetBuild = result.targetBuild;
         for (const key of rule.evidence) {
+          if (key === "backend-unit" || key === "frontend-unit") continue; // evidence comes from the test runner only
           const flag = key.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
           if (result?.[flag] === true) artifacts[key] = evidence;
         }
+      }
+    }
+    if ((id === "backend-unit" || id === "frontend-unit") && handoffs.get(key)) {
+      const scope = task.agentId as UnitScope;
+      const text = await observe(path.join(office, "artifacts", unitEvidenceName(scope)));
+      if (text !== undefined) {
+        const parsed = (() => { try { return JSON.parse(text) as { artifactRef?: string; artifactHash?: string }; } catch { return undefined; } })();
+        const log = typeof parsed?.artifactRef === "string" ? await observe(path.join(office, "..", parsed.artifactRef)) : undefined;
+        const intact = log !== undefined && hash(log) === parsed?.artifactHash;
+        const problem = unitEvidenceProblem(text, {
+          projectId: project.id, runId: run.runId, requirementVersion: source.version + ".0.0", scope, sourceHash: unitSourceHash(handoffs.get(key)!),
+        });
+        artifacts[id] = { content: text, producer: id, requirementVersion: source.version, freshness: current && intact && !problem ? "FRESH" : "STALE" };
       }
     }
   }
@@ -235,10 +251,7 @@ export async function readinessSnapshot(project: ProjectInfo, read: typeof readE
     if (!path.isAbsolute(project.path)) throw new Error("Invalid project path");
     const current = await readRequirement(project.path);
     const errors: ReadinessResponse["blockingReasons"] = [];
-    const row = getDb().prepare("SELECT team FROM projects WHERE id = ?").get(project.id) as { team: string };
-    const savedTeam = parseObject(row.team);
-    if (!savedTeam || Object.entries(savedTeam).some(([key, value]) =>
-      !ROLE_KEYS.some(role => role === key) || typeof value !== "boolean")) {
+    if (!hasValidTeamConfig(project.id)) {
       errors.push({ code: "INVALID_TEAM", message: "ตรวจสอบ Configure Team" });
     }
     let requirement: string | undefined;
@@ -254,7 +267,7 @@ export async function readinessSnapshot(project: ProjectInfo, read: typeof readE
       const raw = await observe(file);
       if (raw === undefined) throw Object.assign(new Error("Missing evidence"), { code: "ENOENT" });
       return raw;
-    }) : null;
+    }, workflow.qa?.targetBuild) : null;
     const version = requirement ? (await versionedRequirement(project, current, baseline)).version : undefined;
     const snapshot: ReadinessSnapshot = {
       enabled: team.enabled, workflow, requirement, requirementVersion: version ?? 0, execution: {}, stageExecution: {}, artifacts: {},

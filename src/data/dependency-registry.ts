@@ -54,6 +54,14 @@ const evidence: Record<string, string[]> = {
   security: ["security-review"],
 };
 
+// Phase 2.4: Reviewer may START once the source is built, in parallel with the unit test run. The unit
+// tasks stay required dependencies, but as a COMPLETION gate: Review completion (engine) and readiness
+// both need VERIFIED unit-test evidence for every in-scope parent listed here.
+export const completionGates: Readonly<Record<string, readonly string[]>> = {
+  review: ["backend-unit", "frontend-unit"],
+  security: ["backend-unit", "frontend-unit"],
+};
+
 // Only these inputs can replace a disabled producer. A filename alone is insufficient.
 export const substitutes: Readonly<Record<string, readonly string[]>> = {
   criteria: ["requirements.json", "approved-requirements", "acceptance-criteria"],

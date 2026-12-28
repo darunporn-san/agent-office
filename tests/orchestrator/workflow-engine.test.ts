@@ -65,6 +65,8 @@ await writeFile(requirementFile, "# Requirement v1\nเพิ่มสินค�
 
 const calls: AgentRunRequest[] = [];
 
+const BA_OUTPUT = { role: "ba", version: 1, userStories: [{ id: "US-01" }], acceptanceCriteria: [{ id: "AC-01" }] };
+
 function makeHandoff(request: Pick<AgentRunRequest, "role" | "runId" | "taskId">): Handoff {
   const isBa = request.role === "ba";
   const name = isBa ? "requirements.json" : "architecture.json";
@@ -82,7 +84,8 @@ function makeHandoff(request: Pick<AgentRunRequest, "role" | "runId" | "taskId">
         name,
         path: `.agent-office/artifacts/${name}`,
         mediaType: "application/json",
-        content: JSON.stringify({ role: request.role, version: 1 }),
+        // Phase 2.4 closure: BA output must carry acceptance criteria before SA may follow (Web and CLI).
+        content: JSON.stringify(isBa ? BA_OUTPUT : { role: request.role, version: 1 }),
       },
     ],
     changedFiles: [],
@@ -188,13 +191,30 @@ test("workflow toggles skip tasks and block missing dependencies without changin
   const result = await runWorkflow({
     runId: "test-workflow-toggles", requirementPath: requirementFile, requirementSnapshotPath: snapshot,
     roles: ["ba", "sa", "tester"], autoApprove: true, stopAfter: "sa",
-  }, silent, undefined, fakeRunner);
+  }, silent, undefined, async request => {
+    const response = await fakeRunner(request);
+    if (request.role === "ba") response.handoff!.artifacts[0].content = JSON.stringify({ role: "ba", version: 1 }); // no criteria
+    return response;
+  });
   assert.equal(result.stages["functional-test-cases"].status, "blocked");
   assert.match(result.stages["functional-test-cases"].summary, /acceptance-criteria/);
   assert.equal(result.stages["test-plan"], undefined);
   assert.equal(result.handoffs["test-plan-tester"], undefined);
-  assert.equal(result.stages.sa.status, "completed");
-  const packet = JSON.parse(await readFile(path.join(result.runDir, ".agent-office/context/sa-sa.json"), "utf8"));
+  // Phase 2.4: BA output without acceptance criteria no longer dispatches SA.
+  assert.equal(result.stages.sa.status, "blocked");
+  assert.match(result.stages.sa.summary, /Acceptance Criteria/);
+  const withCriteria = await runWorkflow({
+    runId: "test-workflow-toggles-valid", requirementPath: requirementFile, requirementSnapshotPath: snapshot,
+    roles: ["ba", "sa", "tester"], autoApprove: true, stopAfter: "sa",
+  }, silent, undefined, async request => {
+    const response = await fakeRunner(request);
+    if (request.role === "ba") {
+      response.handoff!.artifacts[0].content = JSON.stringify({ userStories: [{ id: "US-01" }], acceptanceCriteria: [{ id: "AC-01" }] });
+    }
+    return response;
+  });
+  assert.equal(withCriteria.stages.sa.status, "completed");
+  const packet = JSON.parse(await readFile(path.join(withCriteria.runDir, ".agent-office/context/sa-sa.json"), "utf8"));
   assert.deepEqual(packet.inputs.currentRequirement, undefined);
   assert.ok(packet.constraints.some((line: string) => line.includes("ห้ามทำงานที่ปิดไว้ API Contract")));
   workflow.dependencies.analysis = ["criteria"];
@@ -211,6 +231,7 @@ test("BA, SA and Tester without developers only prepare test cases", async () =>
     const response = await fakeRunner(request);
     if (request.role === "ba") {
       response.handoff!.artifacts[0].content = JSON.stringify({
+        userStories: [{ id: "US-01" }],
         acceptanceCriteria: [{ id: "AC-01", description: "Add an item" }],
       });
     }
@@ -239,6 +260,9 @@ test("project selection authorizes all eight roles independently of CLI defaults
   const workflow = defaultWorkflow();
   workflow.disabled = workflow.disabled.concat(["test-plan", "functional-test-cases", ...Object.keys(workflow.dependencies)
     .filter(id => id.includes("test") || id === "regression" || id === "automation-test-prep")]);
+  // Phase 2.4: Review completion needs verified unit test evidence from a trusted project command (mocked here).
+  const unit = { framework: "node-test" as const, command: ["node", "--test"], timeoutMs: 60_000 };
+  workflow.unitTests = { backend: unit, frontend: unit };
   const snapshot = path.join(scratchProject, "project-selection.json");
   const content = await readFile(requirementFile, "utf8");
   await writeFile(snapshot, JSON.stringify({ projectId: "demo", version: 1, content, workflow }));
@@ -246,7 +270,7 @@ test("project selection authorizes all eight roles independently of CLI defaults
   const seen = new Set<string>();
   const result = await runWorkflow({
     runId: "test-project-selection", requirementPath: requirementFile, requirementSnapshotPath: snapshot,
-    roles: [...roles], autoApprove: true,
+    roles: [...roles], autoApprove: true, projectDir: scratchProject,
   }, silent, undefined, async request => {
     seen.add(request.role);
     const response = await fakeRunner(request);
@@ -265,7 +289,7 @@ test("project selection authorizes all eight roles independently of CLI defaults
       mediaType: "application/json", content: JSON.stringify({ findings: [] }),
     }];
     return response;
-  });
+  }, async () => ({ exitCode: 0, stdout: "ℹ tests 4\nℹ pass 4\nℹ fail 0\nℹ skipped 0\n", stderr: "", timedOut: false }));
   assert.equal(result.status, "completed", result.message);
   assert.deepEqual(seen, new Set(roles));
 });
@@ -344,7 +368,7 @@ test("context packet and prompt contain shared rules and role instructions", asy
     await readFile(path.join(scratchRuns, "test-context", ".agent-office", "context", "sa-sa.json"), "utf8"),
   );
   assert.equal(baContext.inputs.currentRequirement.includes("Requirement v1"), true);
-  assert.equal(saContext.inputs.requirements, JSON.stringify({ role: "ba", version: 1 }));
+  assert.equal(saContext.inputs.requirements, JSON.stringify(BA_OUTPUT));
   assert.equal(saContext.inputs.currentRequirement, undefined);
   assert.equal(saContext.inputs.currentRequirement, undefined);
 });
@@ -461,6 +485,8 @@ test("external artifact requires a valid approval for the current revision when 
 test("project reuse validates the previous BA handoff and runs SA with the new run ID", async () => {
   const content = await readFile(requirementFile, "utf8");
   const baHandoff = makeHandoff({ role: "ba", taskId: "ba-ba", runId: "prior-ba" });
+  // Phase 2.4: reused BA output must carry acceptance criteria before SA may follow.
+  baHandoff.artifacts[0].content = JSON.stringify({ userStories: [{ id: "US-01" }], acceptanceCriteria: [{ id: "AC-01" }] });
   const before = { version: 1, content, report: "# Requirements", baHandoff,
     artifacts: { "requirements.json": baHandoff.artifacts[0].content } };
   const snapshot = path.join(scratchProject, "project-ba-reuse.json");
@@ -684,7 +710,7 @@ test("ChatGPT Sol uses signed-in Codex without forwarding the API key", async (t
   });
   const handoff = makeHandoff({ role: "ba", runId, taskId: "ba-ba" });
   const saHandoff = makeHandoff({ role: "sa", runId, taskId: "sa-sa" });
-  const document = "# Business Requirements\n\n## Functional Requirements\n\n- **FR-01** เพิ่มสินค้าลงตะกร้า\n";
+  const document = "# Business Requirements\n\n## Functional Requirements\n\n- **FR-01** เพิ่มสินค้าลงตะกร้า\n\n## AC-01 เพิ่มสินค้าได้\n\nเพิ่มสินค้าแล้วแสดงในตะกร้า\n";
   handoff.artifacts[0].content = JSON.stringify({ markdown: document });
   await writeFile(fakeCodex, `
     import assert from "node:assert/strict";
@@ -738,6 +764,8 @@ test("successful runs update the BA and SA documents in their agent folders", as
       artifact.path = ".agent-office/artifacts/requirements.md";
       artifact.mediaType = "text/markdown";
       artifact.content = `# Requirements\n\n${runId}\n`;
+      // Phase 2.4 closure: SA needs the BA requirements.json with acceptance criteria as evidence.
+      result.handoff!.artifacts.push({ name: "requirements.json", path: ".agent-office/artifacts/requirements.json", mediaType: "application/json", content: JSON.stringify(BA_OUTPUT) });
     } else {
       artifact.name = "Architecture";
       artifact.content = JSON.stringify({ revision: runId });
@@ -801,6 +829,118 @@ test("generated source is published at its project path without touching the req
   handoff.changedFiles.push({ path: "requirement.md", changeType: "modified" });
   await assert.rejects(publishProjectOutputs(projectDir, requirementPath, runDir, [handoff], () => true), /requirement\.md/);
   assert.equal(await readFile(requirementPath, "utf8"), "# Project requirement");
+});
+
+// ---- Phase 2.4 Decision 1: unit test evidence gates (deterministic runner, mock executor, no LLM) ----
+type UnitExec = NonNullable<Parameters<typeof runWorkflow>[4]>;
+const passing = (total = 4, pass = 4, fail = 0) => ({ exitCode: fail ? 1 : 0, stdout: `ℹ tests ${total}\nℹ pass ${pass}\nℹ fail ${fail}\nℹ skipped 0\n`, stderr: "", timedOut: false });
+
+async function unitScenario(name: string, roles: string[], options: { unitTests?: boolean; exec?: UnitExec; tasks?: "none" | "accessibility"; onAgent?: (taskId: string) => void } = {}) {
+  const workflow = defaultWorkflow();
+  const keep = options.tasks === "accessibility" ? ["accessibility-test"] : [];
+  workflow.disabled = Object.keys(workflow.dependencies).filter(id => (id.includes("test") || id === "regression" || id === "automation-test-prep" ||
+    ["requirement-review"].includes(id)) && !id.endsWith("-unit") && !keep.includes(id));
+  const unit = { framework: "node-test" as const, command: ["node", "--test"], timeoutMs: 60_000 };
+  if (options.unitTests !== false) workflow.unitTests = { backend: unit, frontend: unit };
+  if (options.tasks === "accessibility") {
+    workflow.qa = { mode: "full-stack", projectType: "existing", requirementVersion: 1, targetBuild: "b1", environment: "test", targetUrl: "https://example.test",
+      approved: { "accessibility-scope": "scope" } };
+  }
+  const content = await readFile(requirementFile, "utf8");
+  const snapshot = path.join(scratchProject, `unit-${name}.json`);
+  await writeFile(snapshot, JSON.stringify({ projectId: "demo", version: 1, content, workflow }));
+  const order: string[] = [];
+  const execCalls: string[][] = [];
+  const agents: string[] = [];
+  const result = await runWorkflow({
+    runId: "unit-" + name, requirementPath: requirementFile, requirementSnapshotPath: snapshot, roles: roles as never, autoApprove: true, projectDir: scratchProject,
+  }, silent, undefined, async request => {
+    agents.push(request.taskId);
+    order.push("agent:" + request.taskId);
+    options.onAgent?.(request.taskId);
+    const response = await fakeRunner(request);
+    response.handoff!.projectId = "demo";
+    const outputs: Record<string, Record<string, unknown>> = {
+      ba: { "requirements.json": { userStories: [{ id: "US-01" }], acceptanceCriteria: [{ id: "AC-01" }] } },
+      sa: { "architecture.json": {}, "implementation-plan.json": { tasks: [{ owner: "backend" }, { owner: "frontend" }] } },
+      "ux-ui": { "design-spec.json": { screens: ["Home"] } },
+      reviewer: { "review-report.json": { testableBuild: true } },
+      frontend: { "frontend-result.json": { targetBuild: "b1", uiReady: true } },
+    };
+    if (outputs[request.role]) response.handoff!.artifacts = Object.entries(outputs[request.role]).map(([file, value]) => ({
+      name: file, path: ".agent-office/artifacts/" + file, mediaType: "application/json", content: JSON.stringify(value),
+    }));
+    return response;
+  }, async (argv, ctx) => {
+    execCalls.push(argv);
+    order.push("tests");
+    return (options.exec ?? (async () => passing()))(argv, ctx);
+  });
+  return { result, order, execCalls, agents };
+}
+const ALL = ["ba", "sa", "ux-ui", "frontend", "backend", "reviewer", "devops"];
+
+test("unit evidence: full-stack runs both scopes, Reviewer completes with VERIFIED evidence and no extra agent calls", async () => {
+  const { result, execCalls, agents } = await unitScenario("full", ALL);
+  assert.equal(result.stages.review.status, "completed", result.stages.review.summary);
+  assert.equal(execCalls.length, 2);
+  assert.deepEqual(agents.filter(id => id.includes("unit")), [], "no agent is invoked to create unit evidence");
+  assert.equal(agents.filter(id => id === "review-reviewer" || id.startsWith("05-review") || id.includes("reviewer")).length, 1);
+});
+
+test("unit evidence: Reviewer starts before the unit tests finish (parallel) but cannot complete without them", async () => {
+  let reviewerStarted: () => void = () => {};
+  const started = new Promise<void>(resolve => { reviewerStarted = resolve; });
+  let testsFinishedBeforeReviewer = false;
+  const scenario = unitScenario("parallel", ALL, { onAgent: id => { if (id.includes("review")) reviewerStarted(); }, exec: async () => {
+    // The test run stays open until the Reviewer has been dispatched.
+    const winner = await Promise.race([started.then(() => "reviewer"), new Promise(resolve => setTimeout(() => resolve("timeout"), 5000))]);
+    testsFinishedBeforeReviewer = winner !== "reviewer";
+    return passing();
+  } });
+  const { result, order } = await scenario;
+  assert.equal(testsFinishedBeforeReviewer, false, "tests were still running when the Reviewer was dispatched");
+  assert.ok(order.findIndex(item => item.startsWith("agent:") && item.includes("review")) >= 0);
+  assert.equal(result.stages.review.status, "completed");
+});
+
+test("unit evidence: failed, zero-test and invalid runs block Review completion; Reviewer was still invoked once", async () => {
+  for (const [name, exec] of [
+    ["failed", async () => passing(4, 3, 1)],
+    ["zero", async () => passing(0, 0, 0)],
+    ["invalid", async () => ({ exitCode: 0, stdout: "ok", stderr: "", timedOut: false })],
+    ["timeout", async () => ({ exitCode: null, stdout: "", stderr: "", timedOut: true })],
+  ] as const) {
+    const { result, agents } = await unitScenario("bad-" + name, ALL, { exec });
+    assert.equal(result.stages.review.status, "blocked", name);
+    assert.match(result.stages.review.summary, /Unit test evidence required/, name);
+    assert.equal(agents.filter(id => id.includes("review")).length, 1, name);
+  }
+});
+
+test("unit evidence: a missing test command blocks with a reason and never runs anything", async () => {
+  const { result, execCalls } = await unitScenario("no-command", ALL, { unitTests: false });
+  assert.equal(result.stages.review.status, "blocked");
+  assert.match(result.stages.review.summary, /Missing unit test command for (backend|frontend)/);
+  assert.equal(execCalls.length, 0);
+});
+
+test("unit evidence: a disabled unit task or out-of-scope role is not required", async () => {
+  const workflow = defaultWorkflow();
+  assert.ok(workflow.unitTests === undefined);
+  const { result, execCalls } = await unitScenario("qa-only", ["tester"]);
+  assert.equal(execCalls.length, 0, "QA-only scope has no development unit tests");
+  assert.notEqual(result.stages.review?.status, "blocked");
+});
+
+test("unit evidence: QA that needs a verified build waits for verified evidence", async () => {
+  const roles = [...ALL, "tester"];
+  const blocked = await unitScenario("qa-gate-bad", roles, { tasks: "accessibility", exec: async () => passing(4, 3, 1) });
+  assert.equal(blocked.result.stages["accessibility-test"]?.status, "blocked");
+  assert.match(blocked.result.stages["accessibility-test"].summary, /unit test evidence/);
+  assert.ok(!blocked.agents.includes("accessibility-test"), "QA agent is not invoked without verified evidence");
+  const verified = await unitScenario("qa-gate-ok", roles, { tasks: "accessibility" });
+  assert.ok(verified.agents.includes("accessibility-test"), "QA agent starts once evidence is verified");
 });
 
 test("cleanup scratch dirs", async () => {

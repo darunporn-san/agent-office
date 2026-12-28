@@ -8,7 +8,7 @@ import { workflowStagesFor } from "../../orchestrator/workflow-engine";
 import { REQUIREMENT_FILE, REQUIREMENT_RUN_SNAPSHOT, type ProjectInfo, type RequirementRunSnapshot } from "@/data/projects";
 import { getDb } from "./db";
 import { listRuns } from "./project-runs";
-import { getTeamConfig } from "./projects-repo";
+import { getTeamConfig, hasValidTeamConfig } from "./projects-repo";
 import { baselineVersion, findBaBaseline, versionedRequirement, withRequirementLock } from "./requirement-versions";
 import { runDir, runsRoot, stateFile } from "./runner";
 import { readRequirement, validateRequirementContent, WorkspaceError } from "./workspace";
@@ -149,9 +149,17 @@ export async function startProjectRun(project: ProjectInfo) {
 
   if (!path.isAbsolute(project.path)) throw new WorkspaceError("โปรเจกต์นี้ยังไม่มีโฟลเดอร์", 409);
   const requirement = path.join(project.path, REQUIREMENT_FILE);
+  // Validate raw stored data first. getTeamConfig/getWorkflow normalise for display and must not
+  // decide admission on their own.
+  if (!hasValidTeamConfig(project.id)) throw new WorkspaceError("INVALID_TEAM · ตรวจสอบ Configure Team ก่อนเริ่มรอบงาน", 409);
+  let workflow: ReturnType<typeof getWorkflow>;
+  try {
+    workflow = getWorkflow(project.id);
+  } catch {
+    throw new WorkspaceError("INVALID_WORKFLOW · ตรวจสอบ Workflow Configuration ก่อนเริ่มรอบงาน", 409);
+  }
   const team = getTeamConfig(project.id);
   const stages = workflowStagesFor(ROLE_KEYS.filter(role => team?.enabled[role]), true);
-  const workflow = getWorkflow(project.id);
   const selected = stages.filter((stage) => stage.role !== "tester" && TASKS.some((task) => task.stage === stage.id && !workflow.disabled.includes(task.id)));
   const hasDev = stages.some((stage) => ["frontend", "backend"].includes(stage.role));
   const qa = stages.some((stage) => stage.role === "tester") && QA_TASKS.some((task) =>
@@ -162,13 +170,24 @@ export async function startProjectRun(project: ProjectInfo) {
     const current = await readRequirement(project.path);
     if (!current.exists) throw new WorkspaceError("เพิ่ม requirement.md ก่อนเริ่มรอบงาน", 409);
     const content = validateRequirementContent(current.preview);
-    const baseline = await findBaBaseline(project, runs);
+    const baseline = await findBaBaseline(project, runs, undefined, workflow.qa?.targetBuild);
     const inputs = baseline?.content === content ? Object.keys(baseline.artifacts) : [];
     const warnings = taskWarnings(workflow, new Set(stages.map((stage) => stage.role)), inputs,
       new Set(stages.map((stage) => stage.id)));
     if (warnings.size) {
       const [id, reason] = warnings.entries().next().value!;
       throw new WorkspaceError(`${TASKS.find((task) => task.id === id)?.taskName} · ${reason}`, 409);
+    }
+    // A QA-only launch has no other task to run. If every in-scope QA task lacks its parent output or a
+    // valid substitute (cases for another build were already filtered out of `inputs`), nothing can run.
+    if (!selected.length && qa) {
+      const roles = new Set(stages.map((stage) => stage.role));
+      const blocked = taskWarnings(workflow, roles, inputs);
+      const scoped = QA_TASKS.filter((task) => !workflow.disabled.includes(task.id) && qaInScope(task.id, true, hasDev, workflow.qa));
+      if (scoped.length && scoped.every((task) => blocked.has(task.id))) {
+        const task = scoped[0];
+        throw new WorkspaceError(`${task.taskName} · ${blocked.get(task.id)}`, 409);
+      }
     }
     const { version } = await versionedRequirement(project, current, baseline);
     const previous = baseline && baselineVersion(project.id, baseline);

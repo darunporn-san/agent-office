@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { agents, type BaModel } from "@/config/agents";
 import type { ProjectArtKind, ProjectInfo, ProjectStatus } from "@/data/projects";
 import { getDb } from "./db";
-import { defaultTeamEnabled, normalizeTeamEnabled, type TeamEnabled } from "./team";
+import { defaultTeamEnabled, normalizeTeamEnabled, validSavedTeam, type TeamEnabled } from "./team";
 
 interface ProjectRow {
   id: string;
@@ -138,6 +138,11 @@ export function getTeamConfig(id: string): { enabled: TeamEnabled; baModel: BaMo
     enabled = defaultTeamEnabled();
   }
   return { enabled, baModel: agents.ba };
+}
+
+export function hasValidTeamConfig(id: string): boolean {
+  const row = getDb().prepare("SELECT team FROM projects WHERE id = ?").get(id) as unknown as { team: string } | undefined;
+  return !!row && validSavedTeam(row.team);
 }
 
 export function setTeamConfig(id: string, enabled: TeamEnabled) {

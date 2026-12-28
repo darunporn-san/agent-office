@@ -27,6 +27,14 @@ function snapshot(): ReadinessSnapshot {
   };
 }
 
+// Phase 2.4: unit test evidence is a real test-run record written by the orchestrator.
+const sha = "a".repeat(64);
+const unitEvidence = (scope: "backend" | "frontend") => JSON.stringify({
+  projectId: "p", runId: "r", requirementVersion: "2.0.0", taskId: scope + "-unit", scope, command: ["node", "--test"], cwd: ".",
+  framework: "node-test", exitCode: 0, testCount: 3, passed: 3, failed: 0, skipped: 0, artifactRef: ".agent-office/artifacts/unit-tests/r/log.txt",
+  artifactHash: sha, sourceHash: sha, targetBuild: null, status: "VERIFIED", finishedAt: "2026-01-01T00:00:00.000Z",
+});
+
 function result(state: ReadinessSnapshot, id: string) {
   return evaluateReadiness(state).results.get(id)!;
 }
@@ -177,7 +185,18 @@ test("QA execution checks case identity, schema version and readiness flag", () 
     producer: "api-test-cases", requirementVersion: 2, content: JSON.stringify(cases),
   };
   state.artifacts!["api-ready"] = { producer: "api", requirementVersion: 2, content: '{"apiReady":true}' };
+  // Phase 2.4: QA that needs a verified build also needs verified unit test evidence for every in-scope role.
+  assert.equal(result(state, "api-test").canRun, false);
+  state.execution!["backend-unit"] = "completed";
+  state.execution!["frontend-unit"] = "completed";
+  state.artifacts!["backend-unit"] = { producer: "backend-unit", requirementVersion: 2, content: unitEvidence("backend") };
+  state.artifacts!["frontend-unit"] = { producer: "frontend-unit", requirementVersion: 2, content: unitEvidence("frontend") };
   assert.equal(result(state, "api-test").canRun, true);
+  const flagOnly = { producer: "backend-unit", requirementVersion: 2, content: '{"backendUnit":true,"verified":true}' };
+  state.artifacts!["backend-unit"] = flagOnly;
+  assert.equal(result(state, "api-test").canRun, false, "an agent flag is not unit test evidence");
+  assert.equal(result(state, "backend-unit").completionEvidence, "UNVERIFIED");
+  state.artifacts!["backend-unit"] = { producer: "backend-unit", requirementVersion: 2, content: unitEvidence("backend") };
   state.artifacts!["api-ready"].content = '{"apiReady":false}';
   assert.equal(result(state, "api-test").canRun, false);
   state.artifacts!["api-ready"].content = '{"apiReady":true}';
@@ -254,6 +273,8 @@ test("all tasks can become ready with valid evidence, and each selected parent i
     "integrated-components": '{"integratedComponents":true}',
     "integrated-build": '{"integratedBuild":true}',
     "execution-results": '{"api-test":{"status":"PASS"}}',
+    "backend-unit": unitEvidence("backend"),
+    "frontend-unit": unitEvidence("frontend"),
   };
   for (const [id, rule] of dependencyRegistry.rules) {
     execution[id] = "completed";
@@ -293,6 +314,15 @@ test("all tasks can become ready with valid evidence, and each selected parent i
       execution[parent] = "completed";
     }
   }
+  // Phase 2.4: the unit tasks gate Review COMPLETION and verified-build QA, not the Reviewer's start.
+  artifacts["backend-unit"] = { producer: "backend-unit", requirementVersion: 2, content: '{"backendUnit":true}' };
+  assert.equal(result(state, "backend-unit").completionEvidence, "UNVERIFIED");
+  assert.equal(result(state, "review").canRun, true, "Reviewer may start once the stage is complete");
+  assert.equal(result(state, "security").canRun, true);
+  assert.equal(result(state, "functional-test").canRun, false, "QA needing a verified build waits for evidence");
+  assert.ok(result(state, "functional-test").blockingReasons.some(reason => reason.message === "backend-unit"));
+  artifacts["backend-unit"].content = unitEvidence("backend");
+  assert.equal(result(state, "functional-test").canRun, true);
 });
 
 test("diagnostics distinguish duplicate ID, unknown task and invalid stage; collapsed cycles are rejected", () => {

@@ -34,8 +34,10 @@ import { ROLE_LABELS } from "./types.ts";
 import { affectedRoles, parseObject } from "./role-context.ts";
 import { QA_TASKS, qaById, qaInScope, buildInputs } from "../src/data/qa.ts";
 import { aggregateQa, qaInputs, qaPath, storeQaArtifact, type Inputs, type QaTask } from "./qa-tasks.ts";
-import { approvalPolicy, approvedExternalArtifact, QA_PLANNING_LIMIT, stageBarrier } from "../src/data/execution-policy.ts";
+import { approvalPolicy, approvedExternalArtifact, QA_PLANNING_LIMIT, stageBarrier, validApprovedRequirements } from "../src/data/execution-policy.ts";
 import { TASKS, taskWarnings, validWorkflow } from "../src/data/workflow.ts";
+import { UNIT_SCOPES, unitEvidenceProblem, type UnitEvidence, type UnitScope } from "../src/data/unit-evidence.ts";
+import { runUnitTests, unitSourceHash, type ExecFn } from "./unit-test-runner.ts";
 
 export interface Logger {
   info: (message: string) => void;
@@ -223,6 +225,7 @@ export async function runWorkflow(
   logger: Logger,
   signal?: AbortSignal,
   runner?: RunnerFn,
+  unitExec?: ExecFn,
 ): Promise<WorkflowResult> {
   const runDir = resolveRunDir(options.runId);
   assertInsideRunsRoot(runDir);
@@ -329,9 +332,58 @@ export async function runWorkflow(
       if (stageBarrier(isRequested(upstream), record.status, false)) {
         return { ok: false, reason: `${dependency} สถานะ ${record.status}` };
       }
+      // A completed stage is not evidence. Downstream work needs the BA output to carry
+      // acceptance criteria, the same check readiness applies to the "criteria" task.
+      // Same policy for Web, project workflow and legacy CLI runs. The handoff must come from BA
+      // for this revision; missing, stale or wrong-producer output is UNVERIFIED.
+      if (dependency === "ba" && isRequested(upstream)) {
+        const baHandoff = handoffs["ba-ba"];
+        const output = baHandoff?.artifacts.find((item) => path.basename(item.path) === BA_REQUIREMENTS_JSON);
+        if (baHandoff?.agent !== "ba" || baHandoff.requirementVersion !== requirementVersion ||
+            !output?.content || !validApprovedRequirements(output.content)) {
+          return { ok: false, reason: "Acceptance Criteria ยังไม่ได้รับการยืนยัน (UNVERIFIED)" };
+        }
+      }
     }
     return { ok: true };
   };
+
+  // Phase 2.4: unit test evidence comes from a deterministic test run (no LLM). The Reviewer may start
+  // as soon as the source exists and runs in parallel with the tests; Review completion and QA that needs
+  // a verified build wait for VERIFIED evidence of every in-scope role (see completionGates in the registry).
+  const unitRuns = new Map<UnitScope, Promise<UnitEvidence>>();
+  const unitIdentity = { projectId: snapshot?.projectId ?? "agent-office", runId: options.runId, requirementVersion };
+  const unitScopes = (): UnitScope[] => !workflow ? [] : UNIT_SCOPES.filter(scope =>
+    enabled(scope) && isRequested(stageById.get(scope)!) && !disabled.has(`${scope}-unit`));
+  const startUnitTests = (scope: UnitScope) => {
+    const record = stages[scope];
+    const source = record?.status === "completed" ? handoffs[record.taskId] : undefined;
+    if (source && !unitRuns.has(scope)) {
+      const result = parseObject(source.artifacts.find(item => path.basename(item.path) === `${scope}-result.json`)?.content);
+      const sourceHash = unitSourceHash(source);
+      unitRuns.set(scope, runUnitTests({
+        scope, config: workflow?.unitTests?.[scope], projectDir: options.projectDir, officeDir: officeDir(runDir), identity: unitIdentity,
+        exec: unitExec, sourceHash, targetBuild: typeof result?.targetBuild === "string" ? result.targetBuild : workflow?.qa?.targetBuild ?? null,
+      }).catch((error): UnitEvidence => ({
+        ...unitIdentity, taskId: `${scope}-unit`, scope, command: [], cwd: ".", framework: "", exitCode: null, testCount: 0, passed: 0, failed: 0,
+        skipped: 0, artifactRef: "", artifactHash: "", sourceHash, targetBuild: null, status: "BLOCKED",
+        reason: error instanceof Error ? error.message : String(error), finishedAt: new Date().toISOString(),
+      })));
+    }
+    return unitRuns.get(scope);
+  };
+  const unitGate = async (): Promise<string | undefined> => {
+    for (const scope of unitScopes()) {
+      const record = stages[scope];
+      if (record?.status !== "completed") continue;
+      const evidence = await startUnitTests(scope);
+      const problem = unitEvidenceProblem(evidence && JSON.stringify(evidence), {
+        ...unitIdentity, scope, sourceHash: unitSourceHash(handoffs[record.taskId]), targetBuild: workflow?.qa?.targetBuild,
+      });
+      if (problem) return `${scope}-unit · ${problem}`;
+    }
+  };
+  const unitGatedInputs = ["testable-build", "integrated-build", "integrated-components", "api-ready", "ui-ready"];
 
   const executeStage = async (stage: StageDefinition, recordKey = stage.id, findings?: Handoff, qaData?: Inputs): Promise<void> => {
     const role = stage.role;
@@ -612,6 +664,10 @@ export async function runWorkflow(
     if (stage.id === "review" && handoff.status === "completed" && report("review-report.json")?.testableBuild !== true) {
       handoff = { ...handoff, status: "blocked", summary: "Integration / Review ยังไม่ยืนยันว่า Build พร้อมทดสอบ" };
     }
+    if (workflow && stage.id === "review" && handoff.status === "completed") {
+      const problem = await unitGate();
+      if (problem) handoff = { ...handoff, status: "blocked", summary: "Unit test evidence required: " + problem };
+    }
     if (!qaTask && (stage.id === "test" || stage.id === "regression") && ["completed", "changes_required"].includes(handoff.status)) {
       const result = report(stage.id === "test" ? "test-report.json" : "regression-report.json");
       const failed = result?.verdict === "FAIL" || handoff.acceptanceCriteria.some((item) => item.status.toUpperCase() === "FAIL");
@@ -651,6 +707,7 @@ export async function runWorkflow(
     }
 
     if (handoff.status === "completed") {
+      if ((role === "backend" || role === "frontend") && unitScopes().includes(role)) void startUnitTests(role);
       if (!(await stateHasStage(runDir, stage.stateStage))) {
         await doneStage(runDir, stage.stateStage, label, handoff.summary);
       }
@@ -696,6 +753,15 @@ export async function runWorkflow(
       stages[id] = { taskId: id, status: "blocked", summary };
       await doneStage(runDir, id, "Tester", summary, true);
       return;
+    }
+    if (task.taskCategory !== "planning" && task.requiredArtifacts.some(key => unitGatedInputs.includes(key))) {
+      const problem = await unitGate();
+      if (problem) {
+        const summary = "Missing dependencies: unit test evidence · " + problem;
+        stages[id] = { taskId: id, status: "blocked", summary };
+        await doneStage(runDir, id, "Tester", summary, true);
+        return;
+      }
     }
     await executeStage(stage, id, undefined, inputs);
   };
@@ -777,6 +843,7 @@ export async function runWorkflow(
     }
   }
   await Promise.all([...running.values(), ...qaRuns.values()]);
+  await Promise.all([...unitRuns.values()]);
   const qaResult = handoffs["test-report"]?.artifacts[0]?.content;
   if (qaResult && (parseObject(qaResult)?.data as { verdict?: string })?.verdict === "PASS" &&
       !qaTasks.some(task => stages[task.id]?.status !== "completed")) {

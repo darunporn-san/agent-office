@@ -1,5 +1,6 @@
 import { QA_TASKS, qaById, defaultQaTasks, type QaSettings } from "./qa.ts";
 import type { RoleKey } from "../../orchestrator/types";
+import { validUnitTests, type UnitScope, type UnitTestCommand } from "./unit-evidence.ts";
 
 export type Point = { x: number; y: number };
 export type Task = {
@@ -67,6 +68,8 @@ export interface WorkflowConfig {
   disabled: string[];
   positions: Record<string, Point>;
   dependencies: Record<string, string[]>;
+  /** Trusted per-project unit test commands (Phase 2.4). Never taken from requirements or artifacts. */
+  unitTests?: Partial<Record<UnitScope, UnitTestCommand>>;
 }
 
 export function defaultWorkflow(qa?: QaSettings): WorkflowConfig {
@@ -81,7 +84,9 @@ export function validWorkflow(value: unknown): value is WorkflowConfig {
   const config = value as WorkflowConfig;
   if (!config || !Number.isSafeInteger(config.configVersion) || config.configVersion < 0 ||
       !Array.isArray(config.disabled) || !config.disabled.every((id) => taskById.has(id)) ||
-      !config.positions || !config.dependencies) return false;
+      !config.positions || !config.dependencies || typeof config.dependencies !== "object" ||
+      Array.isArray(config.dependencies) || !Object.keys(config.dependencies).every((id) => taskById.has(id))) return false;
+  if (!validUnitTests(config.unitTests)) return false;
   if (config.qa) {
     const { mode, projectType, targetBuild, environment, targetUrl, approved, requirementVersion } = config.qa;
     if (!["full-stack", "frontend-only", "api-only", "qa-only"].includes(mode) ||
@@ -142,6 +147,27 @@ const legacyIds: Record<string, string> = {
   prepare: "automation-test-prep", e2e: "e2e-test", report: "test-report",
 };
 
+// Complete earlier templates, each recorded as its differences from the current template. A stored
+// config migrates only if ALL its edges match the current template or exactly one of these.
+//  - A: pre-UI-testing "test-report" (evidence: tests/orchestrator/qa-tasks.test.ts).
+//  - B: QA execution tasks that also waited on "review" (evidence: a stored project workflow, 2026-12).
+// The current template owns the DAG; anything else is invalid, never reset.
+export const LEGACY_TEMPLATES: readonly Readonly<Record<string, readonly string[]>>[] = [
+  { "test-report": ["regression", "retest", "e2e-test", "functional-test"] },
+  {
+    "functional-test": ["functional-test-cases", "review"],
+    "integration-test": ["integration-test-cases", "review"],
+    "e2e-test": ["e2e-test-cases", "review"],
+    "analytics-test": ["review"],
+    regression: ["review"],
+    "test-report": ["regression", "retest", "e2e-test", "functional-test"],
+  },
+];
+
+function sameEdges(a: readonly string[], b: readonly string[]) {
+  return a.length === b.length && a.every((edge, index) => edge === b[index]);
+}
+
 export function migrateWorkflow(value: unknown): WorkflowConfig {
   if (validWorkflow(value)) return value;
   const old = value as Partial<WorkflowConfig> | null;
@@ -153,6 +179,16 @@ export function migrateWorkflow(value: unknown): WorkflowConfig {
       !old.positions || typeof old.positions !== "object") {
     throw new Error("Invalid stored workflow");
   }
+  // Only a genuinely legacy config may be migrated: every key is a current or legacy id.
+  // Edges are owned by the template and reset on migration. Anything else is invalid input, never silently repaired.
+  const known = (id: string) => taskById.has(id) || id in legacyIds;
+  if (!Object.keys(dependencies).every(known) || old.disabled.some(id => typeof id !== "string" || !known(id))) {
+    throw new Error("Invalid stored workflow");
+  }
+  const stored = TASKS.filter(node => dependencies[node.id] !== undefined);
+  const matches = (overrides: Readonly<Record<string, readonly string[]>>) => stored.every(node =>
+    Array.isArray(dependencies[node.id]) && sameEdges(dependencies[node.id], overrides[node.id] ?? node.dependencies));
+  if (!matches({}) && !LEGACY_TEMPLATES.some(matches)) throw new Error("Invalid stored workflow");
   const oldDisabled = old.disabled;
   const oldPositions = old.positions;
   const config = defaultWorkflow(old.qa);

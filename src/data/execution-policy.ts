@@ -25,6 +25,14 @@ export interface ApprovalContext {
   qa?: QaSettings;
 }
 
+// An approval file that exists must carry an explicit decision. A missing file is the
+// caller's concern (undefined); anything unreadable or shapeless is "invalid", never absent.
+export function approvalDecisionOf(value: unknown): "approve" | "reject" | "pending" | "invalid" {
+  const decision = value && typeof value === "object" && !Array.isArray(value)
+    ? (value as { decision?: unknown }).decision : undefined;
+  return decision === "approve" || decision === "reject" || decision === "pending" ? decision : "invalid";
+}
+
 export interface ExternalApproval {
   decision: "approve" | "reject";
   requirementVersion: string;

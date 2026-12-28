@@ -1,0 +1,9 @@
+✔ cleanup scratch dirs (47.8488ms)
+ℹ tests 72
+ℹ suites 0
+ℹ pass 72
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 10648.2319

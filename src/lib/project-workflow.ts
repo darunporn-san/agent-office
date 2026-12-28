@@ -4,7 +4,9 @@ import { getDb } from "./db";
 export function getWorkflow(id: string) {
   const row = getDb().prepare("SELECT workflow, team FROM projects WHERE id = ?").get(id) as { workflow: string | null; team: string } | undefined;
   if (row?.workflow) return migrateWorkflow(JSON.parse(row.workflow));
-  const team = JSON.parse(row?.team ?? "{}");
+  // Invalid team data is reported by readiness and admission; it only picks a default mode here.
+  const parsed: unknown = JSON.parse(row?.team ?? "{}");
+  const team = (parsed && typeof parsed === "object" ? parsed : {}) as Record<string, unknown>;
   const mode = team.frontend && !team.backend ? "frontend-only" : team.backend && !team.frontend ? "api-only" : "full-stack";
   return defaultWorkflow({ mode, projectType: "greenfield" });
 }

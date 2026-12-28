@@ -1,0 +1,117 @@
+﻿=== probe ===
+F1 ok baseline true ready true system true code  web 202 worker completed
+F1 reject baseline false ready false system false code APPROVAL_REJECTED web 409 worker n/a
+F1 pending baseline false ready false system false code APPROVAL_REQUIRED web 409 worker n/a
+F1 invalid baseline false ready false system false code APPROVAL_REQUIRED web 409 worker n/a
+F1 empty baseline true ready false system false code APPROVAL_REQUIRED web 202 worker completed
+F1 missing baseline true ready true system true code  web 202 worker completed
+F1 wronghash baseline false ready false system false code APPROVAL_REQUIRED web 409 worker n/a
+F1 stale baseline true ready false system false code APPROVAL_REQUIRED,MISSING_PRODUCER,MISSING_DEPENDENCY,MISSING_DEPENDENCY web 409 worker n/a
+F1 corrupt baseline false ready false system false code APPROVAL_REQUIRED web 409 worker n/a
+F1 legacy baseline false ready false system false code APPROVAL_REQUIRED,MISSING_PRODUCER,MISSING_DEPENDENCY,MISSING_DEPENDENCY web 409 worker n/a
+F2 both 2 VERIFIED true true
+F2 no-ac 1 UNVERIFIED false false
+F2 invalid 0 UNVERIFIED false false
+F2 fake-ac 1 UNVERIFIED false false
+F2 missing file 2 true
+F3 CONFIGURED api-ready undefined missing [ 'api-ready' ] build b2
+F3 CONFIGURED api-ready undefined missing [ 'api-ready' ] build b2
+F3 CONFIGURED api-ready {"apiReady":true} missing [] build b2
+F3 readiness [
+  'INVALID_ARTIFACT',
+  'STALE_ARTIFACT',
+  'INVALID_ARTIFACT',
+  'WAITING_TASK',
+  'STALE_ARTIFACT',
+  'STALE_ARTIFACT',
+  'MISSING_PRODUCER'
+] UNVERIFIED
+F3 legacy VERIFIED {"testableBuild":true} true
+F4 parallel completed 2 [ 'ba-ba', 'ux-ui-uxui', 'sa-sa' ]
+F7 invalid team false [ 'INVALID_TEAM' ] 202
+Mock launches 4 mock runner calls 6
+=== more ===
+no approval false 409
+approval without stage false 409
+invalid ba false [ 'INVALID_TEAM' ] 202 ba
+identity [ 'agent' ] 0 false
+identity [ 'projectId' ] 0 false
+identity [ 'taskId' ] 0 false
+identity [ 'runId' ] 0 false
+identity [ 'requirementVersion' ] 0 false
+config [ 'disabled' ] true [ 'MISSING_PRODUCER' ]
+config [ 'dependencies' ] true [ 'UNKNOWN_TASK_ID' ]
+config [ 'dependencies' ] false [ 'CIRCULAR_DEPENDENCY', 'INVALID_WORKFLOW' ]
+policy false true
+registry missing [ 'MISSING_DEPENDENCY' ]
+registry duplicate [ 'DUPLICATE_TASK_ID' ]
+registry unknown [ 'UNKNOWN_TASK_ID' ]
+registry wrongStage [ 'INVALID_STAGE_CONFIGURATION' ]
+workflow unknown true false [ 'UNKNOWN_TASK_ID' ] [ 'UNKNOWN_TASK_ID' ] 202
+workflow duplicate true true [] [ 'DISABLED' ] 202
+approval snapshot id changed true
+snapshot rejected Snapshot changed
+no meta 2 true false
+=== extra ===
+QA valid source true false
+QA previous {"cases":["old-build"]} current b2 readiness false [
+  'STALE_ARTIFACT',
+  'INVALID_ARTIFACT',
+  'STALE_ARTIFACT',
+  'MISSING_PRODUCER'
+]
+QA web 202
+QA runner api-test true true
+QA result failed
+F4 partial UNVERIFIED false false
+BA schema []
+F4 worker completed [
+  'sa-sa',
+  'sa-sa',
+  'sa-sa',
+  'ba-ba',
+  'ux-ui-uxui',
+  'sa-sa',
+  'ba-ba',
+  'sa-sa'
+]
+race [ 202, 200 ] 1 9
+QA block []
+QA limit 3 1 [
+  'functional-test-cases',
+  'e2e-test-cases',
+  'ui-test-cases',
+  'api-test-cases',
+  'integration-test-cases',
+  'ui-test',
+  'automation-test-prep',
+  'api-test',
+  'regression'
+] completed completed
+plan limit 3 [
+  'functional-test-cases',
+  'e2e-test-cases',
+  'ui-test-cases',
+  'api-test-cases',
+  'integration-test-cases'
+] completed
+=== parallel ===
+full completed 26 [
+  [ 'functional-test-cases', 'test-plan' ],
+  [ 'ux-ui-uxui', 'test-plan,functional-test-cases' ],
+  [ 'performance-test', 'functional-test-cases,ux-ui-uxui' ],
+  [ 'sa-sa', 'ux-ui-uxui,performance-test' ],
+  [ 'e2e-test-cases', 'ui-test-cases' ],
+  [ 'api-test-cases', 'ui-test-cases,e2e-test-cases' ],
+  [ 'backend-backend', 'e2e-test-cases,api-test-cases' ],
+  [ 'devops-devops', 'api-test-cases,backend-backend' ],
+  [ 'frontend-frontend', 'backend-backend,devops-devops' ],
+  [ 'integration-test-cases', 'backend-backend,frontend-frontend' ],
+  [ 'api-test', 'automation-test-prep' ],
+  [ 'review-reviewer', 'api-test' ]
+] []
+verified QA 20 missing []
+QA results 12 VERIFIED report completed
+snapshot VERIFIED 20 2 2 2
+unverified [ 'database', 'db', 'backend-unit', 'frontend-unit', 'security', 'ci' ]
+blocked [ 'db', 'backend-unit', 'review', 'security' ]

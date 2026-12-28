@@ -1,0 +1,33 @@
+missing false
+empty true
+valid true
+BA-ready SA-blocked true true
+dirty false
+saved true
+BA off false
+BA on true
+409 false
+error detail Follow Run
+Snapshot changed · Refresh Readiness
+409 mapped true
+network false
+recovery true
+loading false
+deferred old response false
+overwrite true
+other project false
+restore project true
+follow active 0
+approval change READY
+same count artifact change wf-node blocked [
+  'Waiting for Requirement Analysis',
+  'Refresh requirements.json',
+  'Provide requirements.json',
+  'Complete analysis'
+]
+stop following true
+active during network error true
+expired expected no POST 0 following 0
+mobile width [ 390, 390 ]
+mobile missing false
+readiness requests 23 run POST 0

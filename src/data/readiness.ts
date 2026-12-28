@@ -3,7 +3,8 @@ import { approvalPolicy, QA_PLANNING_LIMIT, stageBarrier, validRequirements } fr
 import { resolveQaData, validBuildInput, validQaArtifact } from "../../orchestrator/qa-tasks.ts";
 import { ROLE_KEYS, type RoleKey, type StageRecord } from "../../orchestrator/types.ts";
 import { buildInputs, qaById, qaInScope } from "./qa.ts";
-import { dependencyRegistry, substitutes, validateGraph, type DependencyRegistry, type RegistryIssue } from "./dependency-registry.ts";
+import { unitEvidenceProblem } from "./unit-evidence.ts";
+import { completionGates, dependencyRegistry, substitutes, validateGraph, type DependencyRegistry, type RegistryIssue } from "./dependency-registry.ts";
 import type { WorkflowConfig } from "./workflow.ts";
 
 export type Readiness = "DISABLED" | "BLOCKED" | "READY";
@@ -61,10 +62,12 @@ function validContent(name: string, content: string): boolean {
   if (!content.trim()) return false;
   const value = parseObject(content);
   switch (name) {
-    case "database-design":
-    case "database-implementation":
+    // Unit test evidence is a real test run written by the orchestrator, never an agent-reported flag.
     case "backend-unit":
     case "frontend-unit":
+      return !unitEvidenceProblem(content);
+    case "database-design":
+    case "database-implementation":
     case "security-review":
       return !!value && (value.verified === true ||
         value[name.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase())] === true);
@@ -244,6 +247,14 @@ export function evaluateReadiness(snapshot: ReadinessSnapshot, registry: Depende
       block(rejected ? "APPROVAL_REJECTED" : "APPROVAL_REQUIRED",
         rejected ? "Requirement approval was rejected" : "Requirement approval is missing or invalid", "View Approval");
     }
+    // QA execution that needs a verified build also needs verified unit evidence for every in-scope role.
+    if (qaTask && qaTask.taskCategory !== "planning" && qaTask.requiredArtifacts.some(name =>
+        ["testable-build", "integrated-build", "integrated-components", "api-ready", "ui-ready"].includes(name))) {
+      for (const unit of ["backend-unit", "frontend-unit"]) {
+        if (!applicable.has(unit) || (execution[unit] === "completed" && check(unit, unit, true))) continue;
+        block("MISSING_ARTIFACT", unit, "Provide verified unit test evidence", unit);
+      }
+    }
     const required = [...rule.artifacts];
     if (qa?.mode === "qa-only" && qaTask && qaTask.taskCategory !== "planning" && id !== "test-report") {
       required.push("target-build", "test-environment", "target-url");
@@ -258,6 +269,8 @@ export function evaluateReadiness(snapshot: ReadinessSnapshot, registry: Depende
       if (!upstream) continue;
       const selected = applicable.has(parent);
       if (id === "test-report" && !selected) continue;
+      // Reviewer may start once the unit parent's stage is complete; its evidence gates completion.
+      if (completionGates[id]?.includes(parent) && execution[parent] === "completed") continue;
       const replacement = !selected && required.some(name =>
         substitutes[parent]?.includes(name) && artifacts.get(name)?.approved && check(name) &&
         (parent !== "criteria" || check("acceptance-criteria", "criteria")));

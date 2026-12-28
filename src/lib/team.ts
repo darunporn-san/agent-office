@@ -36,3 +36,15 @@ export function teamRoles(enabled: TeamEnabled, baModel: BaModel): TeamRole[] {
     enabled: enabled[member.key] ?? true,
   }));
 }
+
+// Runtime validation for stored team data. normalizeTeamEnabled repairs data for display;
+// it must not be used to decide whether a run may start.
+export function validSavedTeam(json: string): boolean {
+  try {
+    const raw: unknown = JSON.parse(json);
+    return !!raw && typeof raw === "object" && !Array.isArray(raw) && Object.entries(raw).every(([key, value]) =>
+      TEAM.some(member => member.key === key) && typeof value === "boolean");
+  } catch {
+    return false;
+  }
+}
